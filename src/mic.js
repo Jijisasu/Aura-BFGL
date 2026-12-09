@@ -1,0 +1,91 @@
+// Accesso al microfono e calcolo del livello di "soffio".
+// Il soffio genera forte rumore a bassa frequenza: misuriamo l'energia sotto ~1,2 kHz.
+
+export class MicError extends Error {
+  constructor(message) {
+    super(message)
+    this.name = 'MicError'
+  }
+}
+
+// Va chiamata direttamente dentro un gestore di tocco/click (richiesto da iOS Safari).
+export async function startMic() {
+  const AC = window.AudioContext || window.webkitAudioContext
+  if (!navigator.mediaDevices?.getUserMedia || !AC) {
+    throw new MicError(
+      window.isSecureContext
+        ? 'Questo browser non supporta l\u2019accesso al microfono.'
+        : 'Il microfono richiede una connessione sicura (HTTPS).'
+    )
+  }
+
+  // Creare e riattivare l'AudioContext in modo sincrono, dentro il gesto dell'utente.
+  const ctx = new AC()
+  ctx.resume?.()
+
+  let stream
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      audio: {
+        echoCancellation: false,
+        noiseSuppression: false,
+        autoGainControl: false,
+      },
+    })
+  } catch (err) {
+    ctx.close?.()
+    const name = err && err.name
+    if (name === 'NotAllowedError' || name === 'SecurityError' || name === 'PermissionDeniedError') {
+      throw new MicError('Permesso al microfono negato. Consentilo dalle impostazioni del browser e riprova.')
+    }
+    if (name === 'NotFoundError' || name === 'DevicesNotFoundError' || name === 'OverconstrainedError') {
+      throw new MicError('Nessun microfono trovato su questo dispositivo.')
+    }
+    if (name === 'NotReadableError' || name === 'AbortError') {
+      throw new MicError('Il microfono \u00e8 in uso da un\u2019altra applicazione o non \u00e8 disponibile.')
+    }
+    throw new MicError('Impossibile attivare il microfono.')
+  }
+
+  await ctx.resume?.()
+
+  const analyser = ctx.createAnalyser()
+  analyser.fftSize = 1024
+  analyser.smoothingTimeConstant = 0.3
+  analyser.minDecibels = -100
+  analyser.maxDecibels = -30
+  const source = ctx.createMediaStreamSource(stream)
+  source.connect(analyser) // non colleghiamo alle casse: niente feedback
+
+  const freq = new Uint8Array(analyser.frequencyBinCount)
+  const time = new Float32Array(analyser.fftSize)
+  const binHz = ctx.sampleRate / analyser.fftSize
+  const lowBins = Math.max(4, Math.min(freq.length, Math.round(1200 / binHz)))
+  let level = 0
+
+  return {
+    // Livello smussato 0..1, da chiamare a ogni frame.
+    read() {
+      analyser.getByteFrequencyData(freq)
+      let e = 0
+      for (let i = 1; i < lowBins; i++) {
+        const v = freq[i] / 255
+        e += v * v
+      }
+      const low = e / (lowBins - 1) // energia a bassa frequenza (0..1)
+
+      analyser.getFloatTimeDomainData(time)
+      let s = 0
+      for (let i = 0; i < time.length; i++) s += time[i] * time[i]
+      const rms = Math.sqrt(s / time.length) // volume RMS
+
+      const raw = Math.min(1, low * 0.8 + Math.min(1, rms * 3) * 0.2)
+      level += (raw - level) * (raw > level ? 0.5 : 0.12) // attacco rapido, rilascio lento
+      return level
+    },
+    stop() {
+      stream.getTracks().forEach((t) => t.stop())
+      ctx.close?.()
+    },
+  }
+}
