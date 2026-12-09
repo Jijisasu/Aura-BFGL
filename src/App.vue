@@ -14,7 +14,7 @@ const message = ref('')
 const showStart = ref(true)
 
 const params = {
-  threshold: 0.3,
+  threshold: 0.7,
   force: 1.0,
   count: 320,
   opacity: 0.3,
@@ -73,7 +73,7 @@ onMounted(() => {
 
   const mobile = window.innerWidth < 700
   pane = new Pane({ container: paneHost.value, title: 'Impostazioni', expanded: !mobile })
-  pane.addBinding(params, 'threshold', { label: 'Sensibilità soffio (soglia)', min: 0.02, max: 0.8, step: 0.01 })
+  pane.addBinding(params, 'threshold', { label: 'Sensibilità soffio (soglia)', min: 0.05, max: 0.98, step: 0.01 })
   pane.addBinding(params, 'force', { label: 'Forza del soffio', min: 0.2, max: 3, step: 0.05 })
   pane.addBinding(params, 'count', { label: 'Densità nebbia', min: 40, max: 420, step: 5 })
   pane.addBinding(params, 'opacity', { label: 'Opacità nebbia', min: 0.05, max: 0.6, step: 0.01 })

@@ -109,7 +109,7 @@ export function createTitano(container, params, hooks = {}) {
 
     const sim = hold || now < gustUntil ? 0.9 : 0
     const level = Math.max(micLevel, sim)
-    const s = Math.min(1, Math.max(0, (level - params.threshold) / 0.35))
+    const s = Math.min(1, Math.max(0, (level - params.threshold) / Math.max(0.05, (1 - params.threshold) * 0.6)))
     smoothedBlow = s
 
     controls.autoRotate = params.rotSpeed > 0
