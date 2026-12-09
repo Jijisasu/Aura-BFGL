@@ -8,7 +8,9 @@ body,
   height: 100dvh;
   overflow: hidden;
   overscroll-behavior: none;
-  background: #cdd9e3;
+  /* sfondo chiaro e neutro */
+  background: #f2f3f4;
+  background: linear-gradient(180deg, #fafafa 0%, #eceef0 100%) fixed;
   font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
   -webkit-tap-highlight-color: transparent;
   -webkit-user-select: none;
