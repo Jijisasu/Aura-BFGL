@@ -1,17 +1,20 @@
 <script setup>
-import { onMounted, onBeforeUnmount, ref } from 'vue'
+import { onMounted, onBeforeUnmount, ref, watch } from 'vue'
+import QRCode from 'qrcode'
 import { createFogIntro } from '../fogIntro.js'
-import { startMic } from '../mic.js'
 
+// Display: la nebbia e' guidata dal livello del microfono inviato dal telefono ({t:"mic", level}).
+const props = defineProps({ net: Object, code: String })
 const emit = defineEmits(['done'])
 
 const stage = ref(null)
 const paneHost = ref(null)
-
-// idle -> starting -> active | failed ; dissolving quando la nebbia sta svanendo
-const micState = ref('idle')
-const message = ref('')
+const qr = ref('')
 const dissolving = ref(false)
+const joinUrl = `${location.origin}/c/${props.code}`
+const peer = props.net.peer
+const everPaired = ref(false) // per distinguire "in attesa" da "telefono disconnesso"
+watch(peer, (v) => v && (everPaired.value = true), { immediate: true })
 
 const params = {
   threshold: 0.7,
@@ -25,48 +28,26 @@ const debug = new URLSearchParams(window.location.search).has('debug')
 const readout = { level: 0 }
 
 let fogIntro = null
-let mic = null
 let pane = null
 let micRaf = 0
 let finished = false
+let lastMicAt = 0
+let offMic = null
 
 function pump() {
   micRaf = requestAnimationFrame(pump)
-  if (mic && fogIntro) {
-    readout.level = mic.read()
-    fogIntro.setMicLevel(readout.level)
-  }
+  // se il telefono non invia piu' dati il livello torna a zero
+  const fresh = performance.now() - lastMicAt < 600 && peer.value
+  if (!fresh) readout.level = 0
+  fogIntro?.setMicLevel(readout.level)
 }
 
-// Il primo tocco avvia il microfono (serve un gesto dell'utente, soprattutto su iOS)
-async function onTap() {
-  if (micState.value !== 'idle' || dissolving.value) return
-  micState.value = 'starting'
-  try {
-    // startMic crea/riattiva l'AudioContext in modo sincrono dentro il gesto
-    mic = await startMic()
-    if (finished) return mic.stop()
-    micState.value = 'active'
-    pump()
-  } catch (e) {
-    micState.value = 'failed'
-    message.value = e.message || 'Microfono non disponibile.'
-  }
-}
-
-// Avvia la dissolvenza (anche senza microfono)
-function enterAnyway() {
-  fogIntro?.dissolve()
-  dissolving.value = true
-}
-
-// Nebbia sparita: libera microfono e Three.js, poi passa al Benvenuto
+// Nebbia sparita: libera Three.js e avvisa il telefono
 function cleanup() {
   if (finished) return
   finished = true
   cancelAnimationFrame(micRaf)
-  mic?.stop()
-  mic = null
+  offMic?.()
   pane?.dispose()
   pane = null
   fogIntro?.dispose()
@@ -84,15 +65,28 @@ async function setupPane() {
   pane.addBinding(params, 'opacity', { label: 'Opacita nebbia', min: 0.05, max: 0.6, step: 0.01 })
   pane.addBinding(readout, 'level', { label: 'Livello', readonly: true, view: 'graph', min: 0, max: 1, interval: 100 })
   pane.addButton({ title: 'Simula soffio' }).on('click', () => fogIntro?.gust(1800))
+  const f = pane.addFolder({ title: 'Telefono finto' })
+  f.addButton({ title: 'Apri telefono finto' }).on('click', () => {
+    window.open(`/c/${props.code}?debug`, '_blank')
+  })
 }
 
 onMounted(() => {
+  QRCode.toDataURL(joinUrl, { margin: 1, width: 360, color: { dark: '#2f3943', light: '#ffffff' } }).then(
+    (url) => (qr.value = url)
+  )
   fogIntro = createFogIntro(stage.value, params, {
     onCleared() {
       cleanup()
       emit('done')
     },
   })
+  offMic = props.net.on('mic', (m) => {
+    const v = Number(m.level)
+    readout.level = Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : 0
+    lastMicAt = performance.now()
+  })
+  pump()
   if (debug) setupPane()
 })
 
@@ -100,20 +94,20 @@ onBeforeUnmount(cleanup)
 </script>
 
 <template>
-  <div class="intro" @click="onTap">
+  <div class="intro">
     <div ref="stage" class="stage"></div>
 
-    <p v-if="!dissolving && micState !== 'failed'" class="hint">
-      {{ micState === 'active' ? 'Soffia per entrare' : 'Tocca e poi soffia per entrare' }}
-    </p>
-
-    <!-- Microfono negato/non disponibile: ingresso alternativo -->
-    <div v-if="micState === 'failed' && !dissolving" class="fallback" @click.stop>
-      <p role="alert">{{ message }}</p>
-      <button type="button" @click="enterAnyway">Entra comunque</button>
+    <!-- Nessun telefono: QR e codice -->
+    <div v-if="!peer && !dissolving" class="card">
+      <img v-if="qr" :src="qr" alt="QR code" width="180" height="180" />
+      <div class="code">{{ code }}</div>
+      <p>Inquadra con il telefono</p>
+      <small v-if="everPaired" role="status">Telefono disconnesso</small>
     </div>
 
-    <div v-if="debug" ref="paneHost" class="pane" @click.stop></div>
+    <p v-else-if="!dissolving" class="hint">Soffia nel telefono</p>
+
+    <div v-if="debug" ref="paneHost" class="pane"></div>
   </div>
 </template>
 
@@ -135,33 +129,44 @@ onBeforeUnmount(cleanup)
   margin: 0;
   transform: translateY(-50%);
   text-align: center;
-  font-size: clamp(15px, 4vw, 20px);
+  font-size: clamp(18px, 3vw, 28px);
   letter-spacing: 0.04em;
   color: #5c6773;
   pointer-events: none;
 }
-.fallback {
+.card {
   position: absolute;
   left: 50%;
-  bottom: calc(env(safe-area-inset-bottom) + 28px);
-  transform: translateX(-50%);
-  width: max-content;
-  max-width: calc(100vw - 32px);
+  top: 50%;
+  transform: translate(-50%, -50%);
+  padding: 16px 20px 14px;
   text-align: center;
-  color: #5c6773;
-  font-size: 14px;
-}
-.fallback p {
-  margin: 0 0 8px;
-}
-.fallback button {
-  padding: 8px 18px;
-  font-size: 14px;
   color: #3d4752;
-  background: rgba(255, 255, 255, 0.7);
-  border: 1px solid rgba(61, 71, 82, 0.35);
-  border-radius: 999px;
-  cursor: pointer;
+  background: rgba(255, 255, 255, 0.82);
+  border-radius: 16px;
+  box-shadow: 0 6px 30px rgba(40, 50, 60, 0.15);
+}
+.card img {
+  display: block;
+  margin: 0 auto;
+  border-radius: 8px;
+}
+.code {
+  margin-top: 8px;
+  font-size: 28px;
+  font-weight: 600;
+  letter-spacing: 0.3em;
+  padding-left: 0.3em;
+}
+.card p {
+  margin: 4px 0 0;
+  font-size: 15px;
+}
+.card small {
+  display: block;
+  margin-top: 6px;
+  font-size: 12px;
+  color: #8a5a44;
 }
 .pane {
   position: absolute;

@@ -1,17 +1,26 @@
 <script setup>
-import { ref } from 'vue'
-import IntroNebbia from './components/IntroNebbia.vue'
-import Benvenuto from './components/Benvenuto.vue'
+import DisplayView from './components/DisplayView.vue'
+import PhoneView from './components/PhoneView.vue'
+import PhoneCode from './components/PhoneCode.vue'
+import { normalizeCode } from './net.js'
 
-// L'intro viene mostrata una sola volta per caricamento pagina
-const view = ref('intro') // intro | benvenuto
+// Routing minimale senza vue-router:
+//   /          -> display (nebbia)
+//   /c         -> inserimento manuale del codice
+//   /c/CODICE  -> telefono (controller)
+const path = location.pathname.replace(/\/+$/, '')
+const m = path.match(/^\/c(?:\/([^/]+))?$/)
+const route = m ? 'phone' : 'display'
+const code = m && m[1] ? normalizeCode(decodeURIComponent(m[1])) : ''
+const validCode = code.length === 4
 </script>
 
 <template>
-  <Transition name="fade" mode="out-in">
-    <IntroNebbia v-if="view === 'intro'" @done="view = 'benvenuto'" />
-    <Benvenuto v-else />
-  </Transition>
+  <template v-if="route === 'phone'">
+    <PhoneView v-if="validCode" :code="code" />
+    <PhoneCode v-else />
+  </template>
+  <DisplayView v-else />
 </template>
 
 <style>
