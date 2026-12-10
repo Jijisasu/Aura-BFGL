@@ -30,4 +30,11 @@ const validCode = code.length === 4
 .fade-enter-from {
   opacity: 0;
 }
+/* Benvenuto sfuma in uscita prima che compaia l'aula */
+.benvenuto.fade-leave-active {
+  transition: opacity 0.8s ease;
+}
+.benvenuto.fade-leave-to {
+  opacity: 0;
+}
 </style>

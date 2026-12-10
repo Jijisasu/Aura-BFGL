@@ -5,7 +5,7 @@ import { createFogIntro } from '../fogIntro.js'
 
 // Display: la nebbia e' guidata dal livello del microfono inviato dal telefono ({t:"mic", level}).
 const props = defineProps({ net: Object, code: String })
-const emit = defineEmits(['done'])
+const emit = defineEmits(['done', 'skip'])
 
 const stage = ref(null)
 const paneHost = ref(null)
@@ -65,6 +65,7 @@ async function setupPane() {
   pane.addBinding(params, 'opacity', { label: 'Opacita nebbia', min: 0.05, max: 0.6, step: 0.01 })
   pane.addBinding(readout, 'level', { label: 'Livello', readonly: true, view: 'graph', min: 0, max: 1, interval: 100 })
   pane.addButton({ title: 'Simula soffio' }).on('click', () => fogIntro?.gust(1800))
+  pane.addButton({ title: 'Salta alla stanza' }).on('click', () => emit('skip'))
   const f = pane.addFolder({ title: 'Telefono finto' })
   f.addButton({ title: 'Apri telefono finto' }).on('click', () => {
     window.open(`/c/${props.code}?debug`, '_blank')

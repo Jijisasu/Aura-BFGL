@@ -54,7 +54,7 @@ async function onStart() {
   error.value = ''
   try {
     mic = await startMic()
-    if (phase.value === 'benvenuto') return stopAll()
+    if (phase.value === 'benvenuto' || phase.value === 'aula') return stopAll()
     started.value = true
     startSending()
   } catch (e) {
@@ -80,7 +80,7 @@ net.on('vibrate', (m) => {
 })
 net.on('phase', (m) => {
   phase.value = m.phase
-  if (m.phase === 'benvenuto') stopAll()
+  if (m.phase === 'benvenuto' || m.phase === 'aula') stopAll()
   else if (m.phase === 'intro' && started.value && !mic && !debug) {
     // il display e' ripartito: serve un nuovo tocco per riattivare il microfono
     started.value = false
@@ -99,7 +99,7 @@ onBeforeUnmount(() => {
       <span class="dot"></span>{{ conn.text }}
     </div>
 
-    <template v-if="phase === 'benvenuto'">
+    <template v-if="phase === 'benvenuto' || phase === 'aula'">
       <p class="big">{{ hint }}</p>
     </template>
 

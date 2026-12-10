@@ -5,7 +5,7 @@ Webapp Vue 3 + Vite + Three.js con backend Cloudflare Worker + Durable Object. D
 - **Display** (computer/proiettore, `/`): mostra la nebbia e le transizioni.
 - **Telefono** (controller, `/c/CODICE`): legge i sensori (per ora il microfono), mostra istruzioni e feedback.
 
-Soffiando nel microfono **del telefono** la nebbia sul display si dirada e, superata circa meta' dello sforzo, si dissolve da sola (~1,5 s) e non torna piu'. Poi compare "Benvenuto" (segnaposto per un futuro minigame).
+Soffiando nel microfono **del telefono** la nebbia sul display si dirada e, superata circa meta' dello sforzo, si dissolve da sola (~1,5 s) e non torna piu'. Poi compare "Benvenuto" per ~2,5 s, che sfuma nell'**Aula Magna** in 3D (vedi sotto).
 
 ## Come funziona l'abbinamento
 
@@ -27,7 +27,16 @@ JSON `{ "t": "tipo", ... }`. Il server inoltra al ruolo opposto qualunque messag
 | `mic` | telefono -> display | `{level}` 0..1, gia' smussato |
 | `hint` | display -> telefono | `{text}` testo grande sul telefono |
 | `vibrate` | display -> telefono | `{pattern}` per `navigator.vibrate` |
-| `phase` | display -> telefono | `{phase}`: `intro` o `benvenuto` |
+| `phase` | display -> telefono | `{phase}`: `intro`, `benvenuto` o `aula` (il telefono mostra solo il testo di `hint`) |
+
+## Aula Magna (dopo Benvenuto)
+
+Flusso sul display: nebbia + QR -> soffio -> **Benvenuto** (2,5 s) -> **Aula Magna**. Nell'aula la camera parte dall'ingresso, guarda lungo il corridoio verso il palco e avanza lentamente (ease-in-out) fino a fermarsi a meta' sala, proprio quando finisce l'ultimo paragrafo. Poi resta ferma (con un lievissimo dondolio); per ora non succede altro. Il telefono riceve `phase: aula` e il testo "Guarda lo schermo".
+
+- **Testi**: `src/content/intro.js` (massimo 5 paragrafi) e i tempi: `fade` (dissolvenza in/out), `hold` (tempo a schermo), `gap` (pausa tra paragrafi), `leadIn` (attesa iniziale). La durata del percorso della camera e' la durata totale della sequenza dei paragrafi. Con `prefers-reduced-motion` le dissolvenze sono piu' brevi e il dondolio e' spento.
+- **Modello 3D**: metti il file in `public/models/aula.glb` (vedi `public/models/README.txt`), poi `npm run build`. Se manca, o non e' un .glb valido, si usa l'aula segnaposto procedurale (`src/aula/placeholder.js`). Niente Draco/Meshopt per ora.
+- **Camera**: `src/aula/config.js`. `camera.placeholder` e `camera.model` hanno `start`, `end` (posizione dell'occhio) e `lookStart`, `lookEnd` (punto guardato), in metri. `stopFraction` (0..1, default 0.5) e' la frazione del percorso a cui ci si ferma. Altri parametri: `fov`, nebbia, dondolio, `modelTransform` (scala/posizione/rotazione del .glb).
+- **Debug** (`?debug`): sulla schermata della nebbia il pulsante **Salta alla stanza** porta subito all'aula (senza telefono). `?debug&scena=aula` parte direttamente nell'aula. Nell'aula la cartella **Aula** ha durata paragrafo, durata fade, punto di arresto e **Ricomincia introduzione**.
 
 ## Sviluppo e test in locale
 
@@ -57,10 +66,11 @@ Per provare il microfono vero da telefono serve HTTPS (es. dopo il deploy, o un 
 ## Struttura
 
 - `src/App.vue`: routing (`/`, `/c`, `/c/CODICE`).
-- `src/components/DisplayView.vue`: stanza, connessione, alterna intro e Benvenuto.
+- `src/components/DisplayView.vue`: stanza, connessione, alterna intro, Benvenuto e aula.
 - `src/components/IntroNebbia.vue`: nebbia, QR, pannello debug (display).
 - `src/components/PhoneView.vue`, `PhoneCode.vue`: controller e inserimento codice.
-- `src/components/Benvenuto.vue`: schermata finale.
+- `src/components/Benvenuto.vue`: schermata di benvenuto (poi passa all'aula).
+- `src/components/AulaIntro.vue`: aula 3D + paragrafi. `src/aula/` (`scene.js`, `loadRoom.js`, `placeholder.js`, `config.js`), `src/content/intro.js`.
 - `src/net.js`: client WebSocket con riconnessione. `src/mic.js`: rilevamento del soffio.
 - `src/fogIntro.js`, `src/fog.js`: scena Three.js della nebbia.
 - `src/worker/index.js`: Worker e Durable Object `Room`.
