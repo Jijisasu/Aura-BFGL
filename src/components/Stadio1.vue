@@ -35,9 +35,9 @@ watch(peer, (v) => v && (everPaired.value = true), { immediate: true })
 
 // parametri modificabili dal pannello debug
 const params = {
-  threshold: 0.7,
+  threshold: 0.45,
   force: 1.0,
-  totalSeconds: 40, // secondi di soffio pieno per completare lo stadio
+  totalSeconds: 20, // secondi di soffio pieno per completare lo stadio
   returnSpeed: 0.4, // velocita' con cui la nebbia si richiude
   stopAt: aulaConfig.stopFraction, // punto di arresto della camera sul percorso
   count: 320,
@@ -174,9 +174,11 @@ function frame(now) {
   // se il telefono non invia piu' dati il livello torna a zero
   const mic = now - lastMicAt < 600 && peer.value ? micLevel : 0
   const level = held ? 1 : mic
-  // calibrazione del soffio: (livello - soglia) / (range * 0.6)
-  const range = Math.max(0.05, (1 - params.threshold) * 0.6)
-  const s = ended ? 0 : held ? 1 : Math.min(1, Math.max(0, (mic - params.threshold) / range))
+  // calibrazione del soffio: appena superi la soglia conta gia' meta',
+  // poi sale fino al massimo poco sopra la soglia
+  const range = Math.max(0.05, (1 - params.threshold) * 0.4)
+  const over = mic - params.threshold
+  const s = ended ? 0 : held ? 1 : over > 0 ? Math.min(1, 0.5 + (0.5 * over) / range) : 0
 
   // avanzamento cumulativo: non scende mai
   if (s > 0) {
