@@ -19,8 +19,8 @@ const phase = ref('stadio1')
 const seen = ref(0) // stadio 2: scomparti visti 0..3
 const speed = ref(0) // stadio 2, fase B: velocita' 0..1
 const waiting = computed(() => ['fine-stadio1', 'stadio2-attesa'].includes(phase.value))
-const inStage3 = computed(() => phase.value === 'stadio3')
-const inSanta = computed(() => phase.value === 'santa-chiara')
+// stadio 3: 'stadio3' (si cammina e si cercano le suore) e 'santa-chiara' (raggiunta: si puo' continuare a esplorare)
+const inStage3 = computed(() => phase.value === 'stadio3' || phase.value === 'santa-chiara')
 const found = ref(0) // stadio 3: suore trovate 0..3
 const inStage2 = computed(() => phase.value.includes('stadio2'))
 const progress = ref(0) // avanzamento 0..1 inviato dal display
@@ -108,13 +108,7 @@ net.on('speed', (m) => {
 })
 net.on('phase', (m) => {
   phase.value = m.phase
-  if (m.phase === 'santa-chiara') {
-    // fine della ricerca: niente piu' sguardo (giroscopio spento), si guarda lo schermo
-    stopAll()
-    stopGyro()
-    lookTouching.value = false
-    lookPtr = null
-  } else if (m.phase === 'fine-stadio1' || m.phase === 'stadio3' || m.phase.includes('stadio2')) stopAll()
+  if (m.phase === 'fine-stadio1' || m.phase === 'stadio3' || m.phase === 'santa-chiara' || m.phase.includes('stadio2')) stopAll()
   else if (m.phase === 'stadio1' && started.value && !timer) {
     // lo stadio e' ripartito: il microfono vero chiede un nuovo tocco, quello finto riparte da solo
     if (fake) startSending()
@@ -177,7 +171,7 @@ function onUp(e) {
 
 // --- Stadio 3: sguardo ---
 // Giroscopio: alpha/beta/gamma -> yaw/pitch (src/orientation.js), RELATIVI a un riferimento preso all'avvio o con
-// "Ricentra". Si invia {t:'look', yaw, pitch} (radianti, yaw positivo = a sinistra) a ~30/s, solo se cambia.
+// "Stabilizza". Si invia {t:'look', yaw, pitch} (radianti, yaw positivo = a sinistra) a ~30/s, solo se cambia.
 // Senza eventi entro 1,5 s (o permesso negato) si passa al trascinamento sullo schermo (0,005 rad/px).
 const LOOK_MS = 33
 const LOOK_EPS = 0.002
@@ -267,7 +261,10 @@ async function onStartLook() {
   }
 }
 
+// "Stabilizza": la posizione attuale diventa "dritto davanti". Si avvisa il display ({t:'recenter'}), che riallinea
+// la vista verso il palco in ~0,8 s, poi si invia lo sguardo azzerato.
 function recenter() {
+  net.send({ t: 'recenter' })
   if (lookMode.value === 'gyro') {
     if (haveReading) {
       refYaw = curYaw
@@ -286,7 +283,8 @@ let lookPtr = null
 let lookX = 0
 let lookY = 0
 function onLookDown(e) {
-  if (lookPtr !== null) return
+  if (lookMode.value !== 'drag' || lookPtr !== null) return
+  e.preventDefault()
   lookPtr = e.pointerId
   lookTouching.value = true
   e.currentTarget.setPointerCapture?.(e.pointerId)
@@ -295,6 +293,7 @@ function onLookDown(e) {
 }
 function onLookMove(e) {
   if (e.pointerId !== lookPtr) return
+  e.preventDefault()
   dragYaw -= (e.clientX - lookX) * DRAG_SENS
   dragPitch = Math.max(-1.2, Math.min(1.2, dragPitch - (e.clientY - lookY) * DRAG_SENS))
   lookX = e.clientX
@@ -303,15 +302,82 @@ function onLookMove(e) {
 }
 function onLookUp(e) {
   if (e.pointerId !== lookPtr) return
+  e.preventDefault()
   lookPtr = null
   lookTouching.value = false
   sendLook(wrapAngle(dragYaw), dragPitch, true)
+}
+
+// --- Stadio 3: joystick virtuale (camminata) ---
+// Cerchio in basso al centro; la manopola segue il pollice entro il raggio. Invia {t:'move', x, y} (x destra, y avanti,
+// -1..1, zona morta 0,12) a ~20/s mentre e' attivo e {x:0, y:0} al rilascio. Un solo dito (pointerId) lo comanda.
+const STICK_DEAD = 0.12
+const knobX = ref(0)
+const knobY = ref(0)
+const stickOn = ref(false)
+let stickPtr = null
+let stickCx = 0
+let stickCy = 0
+let stickR = 1
+let stickVal = { x: 0, y: 0 }
+let stickTimer = 0
+const r3 = (v) => Math.round(v * 1000) / 1000
+function sendMove() {
+  net.send({ t: 'move', x: r3(stickVal.x), y: r3(stickVal.y) })
+}
+function stickUpdate(e) {
+  let dx = e.clientX - stickCx
+  let dy = e.clientY - stickCy
+  const d = Math.hypot(dx, dy)
+  if (d > stickR) {
+    dx = (dx / d) * stickR
+    dy = (dy / d) * stickR
+  }
+  knobX.value = dx
+  knobY.value = dy
+  const m = Math.min(1, Math.hypot(dx, dy) / stickR)
+  if (m < STICK_DEAD) stickVal = { x: 0, y: 0 }
+  else {
+    const mm = (m - STICK_DEAD) / (1 - STICK_DEAD) // riscala dopo la zona morta
+    const d = Math.hypot(dx, dy) || 1
+    stickVal = { x: (dx / d) * mm, y: (-dy / d) * mm }
+  }
+}
+function onStickDown(e) {
+  if (stickPtr !== null) return
+  stickPtr = e.pointerId
+  e.currentTarget.setPointerCapture?.(e.pointerId)
+  const r = e.currentTarget.getBoundingClientRect()
+  stickCx = r.left + r.width / 2
+  stickCy = r.top + r.height / 2
+  stickR = Math.max(10, r.width * 0.3)
+  stickOn.value = true
+  stickUpdate(e)
+  sendMove()
+  clearInterval(stickTimer)
+  stickTimer = setInterval(sendMove, SEND_MS)
+}
+function onStickMove(e) {
+  if (e.pointerId !== stickPtr) return
+  stickUpdate(e)
+}
+function onStickUp(e) {
+  if (e.pointerId !== stickPtr) return
+  stickPtr = null
+  stickOn.value = false
+  clearInterval(stickTimer)
+  stickTimer = 0
+  knobX.value = 0
+  knobY.value = 0
+  stickVal = { x: 0, y: 0 }
+  sendMove()
 }
 
 // Debug: swipe con i pulsanti (per provare con il mouse)
 const testSwipe = (v) => net.send({ t: 'swipe', v })
 
 onBeforeUnmount(() => {
+  clearInterval(stickTimer)
   stopGyro()
   stopAll()
   net.close()
@@ -319,7 +385,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <main class="phone" :class="{ s2: (inStage2 && !waiting) || inStage3 || inSanta }">
+  <main class="phone" :class="{ s2: (inStage2 && !waiting) || inStage3, s3: inStage3 }">
     <div class="status" :class="{ ok: conn.ok }">
       <span class="dot"></span>{{ conn.text }}
     </div>
@@ -330,34 +396,41 @@ onBeforeUnmount(() => {
       <p class="big">{{ hint }}</p>
     </template>
 
-    <template v-else-if="inSanta">
-      <p class="big">{{ hint }}</p>
-    </template>
-
     <template v-else-if="inStage3">
+      <button v-if="lookMode !== 'start'" class="stab" type="button" @click="recenter">Stabilizza</button>
       <p class="big">{{ hint }}</p>
       <div class="dots" aria-label="Suore trovate">
         <i v-for="n in 3" :key="n" :class="{ on: found >= n }"></i>
       </div>
-      <button v-if="lookMode === 'start'" class="start" type="button" :disabled="lookStarting" @click="onStartLook">
-        Tocca per usare il movimento
-      </button>
       <div
-        v-else-if="lookMode === 'drag'"
-        class="pad"
-        :class="{ touching: lookTouching }"
-        @pointerdown.prevent="onLookDown"
-        @pointermove.prevent="onLookMove"
-        @pointerup.prevent="onLookUp"
-        @pointercancel.prevent="onLookUp"
+        class="lookzone"
+        :class="{ drag: lookMode === 'drag', touching: lookTouching }"
+        @pointerdown="onLookDown"
+        @pointermove="onLookMove"
+        @pointerup="onLookUp"
+        @pointercancel="onLookUp"
         @contextmenu.prevent
       >
-        <span class="arrows small" aria-hidden="true">Trascina per guardare</span>
+        <button v-if="lookMode === 'start'" class="start" type="button" :disabled="lookStarting" @click="onStartLook">
+          Tocca per usare il movimento
+        </button>
+        <span v-else-if="lookMode === 'drag'" class="arrows small" aria-hidden="true">Trascina qui per guardare</span>
+        <p v-else class="note">Muovi il telefono per guardare intorno.</p>
+        <p v-if="lookNote" class="note">{{ lookNote }}</p>
       </div>
-      <p v-else class="note">Muovi il telefono per guardare intorno.</p>
-      <p v-if="lookNote" class="note">{{ lookNote }}</p>
-      <button v-if="lookMode !== 'start'" class="fake" type="button" @click="recenter">Ricentra</button>
-      <button v-if="debug && lookMode !== 'drag'" class="fake" type="button" @click="useDragMode('')">Usa trascinamento</button>
+      <div
+        class="stick"
+        :class="{ on: stickOn }"
+        aria-label="Cammina"
+        @pointerdown.prevent="onStickDown"
+        @pointermove.prevent="onStickMove"
+        @pointerup.prevent="onStickUp"
+        @pointercancel.prevent="onStickUp"
+        @contextmenu.prevent
+      >
+        <i class="knob" :style="{ transform: `translate(-50%, -50%) translate(${knobX}px, ${knobY}px)` }"></i>
+      </div>
+      <button v-if="debug && lookMode !== 'drag'" class="fake dbg" type="button" @click="useDragMode('')">Usa trascinamento</button>
     </template>
 
     <template v-else-if="inStage2">
@@ -553,6 +626,82 @@ onBeforeUnmount(() => {
   border-radius: 999px;
   border: 1px solid rgba(61, 71, 82, 0.35);
   background: rgba(255, 255, 255, 0.7);
+}
+.phone.s3 {
+  gap: 10px;
+  padding-bottom: calc(env(safe-area-inset-bottom) + 20px);
+}
+.stab {
+  position: absolute;
+  top: calc(env(safe-area-inset-top) + 8px);
+  right: 12px;
+  z-index: 2;
+  padding: 12px 20px;
+  font-size: 17px;
+  font-weight: 600;
+  color: #fff;
+  background: #3d4752;
+  border: 0;
+  border-radius: 999px;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25);
+}
+.phone.s3 .big {
+  font-size: clamp(22px, 7vw, 34px);
+}
+.lookzone {
+  flex: 1;
+  align-self: stretch;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  min-height: 0;
+  touch-action: none;
+  border-radius: 28px;
+}
+.lookzone .start {
+  padding: 24px 16px;
+  font-size: 22px;
+}
+.lookzone.drag {
+  background: rgba(61, 71, 82, 0.1);
+  border: 2px dashed rgba(61, 71, 82, 0.3);
+  color: rgba(61, 71, 82, 0.5);
+}
+.lookzone.drag.touching {
+  background: rgba(61, 71, 82, 0.2);
+}
+.stick {
+  position: relative;
+  flex: none;
+  width: min(38vw, 180px);
+  aspect-ratio: 1;
+  touch-action: none;
+  user-select: none;
+  background: rgba(61, 71, 82, 0.12);
+  border: 2px solid rgba(61, 71, 82, 0.35);
+  border-radius: 50%;
+}
+.stick.on {
+  background: rgba(61, 71, 82, 0.2);
+}
+.knob {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 40%;
+  height: 40%;
+  background: #3d4752;
+  border-radius: 50%;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.3);
+  pointer-events: none;
+}
+.fake.dbg {
+  position: absolute;
+  left: 12px;
+  bottom: calc(env(safe-area-inset-bottom) + 20px);
+  font-size: 12px;
 }
 .arrows.small {
   font-size: 20px;

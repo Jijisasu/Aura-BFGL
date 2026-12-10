@@ -9,16 +9,21 @@ import { suore, tuning, santaChiara } from '../content/stadio3.js'
 import { wrapAngle } from '../orientation.js'
 import { aulaConfig } from '../aula/config.js'
 
-// Stadio 3 (display): le suore. Continua nella stessa scena della terza stanza (notte): nessun ricaricamento.
+// Stadio 3 (display): le suore e Santa Chiara. Continua nella stessa scena della terza stanza (notte): nessun ricaricamento.
 // Questo componente non ha un suo ciclo di rendering: si aggancia al frame di Stadio2 con scene.onFrame().
-//   - la camera resta ferma: cambia solo l'orientamento (yaw illimitato, pitch +-60 gradi), guidato dai messaggi
-//     {t:'look', yaw, pitch} del telefono (radianti, relativi alla vista iniziale; yaw positivo = a sinistra,
-//     pitch positivo = in su), con smorzamento. In ?debug anche il mouse (tasto premuto e trascinamento).
-//   - torcia: SpotLight attaccata alla camera. Una suora e' rivelata se resta nel fascio per revealSeconds.
-//   - rivelata: bagliore caldo e didascalia accanto a lei (macchina da scrivere).
-//   - fine: vedi tuning.minWaitSeconds/maxWaitSeconds. Poi: sguardo spento, ricentro (2 s), avvicinamento lungo il
-//     corridoio (8 s) mentre la torcia si spegne, e Santa Chiara emerge (luce e aureola) con la sua didascalia.
-const props = defineProps({ net: Object, scene: Object, pane: Object, direct4: Boolean })
+//   - SGUARDO: orientamento guidato dai messaggi {t:'look', yaw, pitch} del telefono (radianti, relativi a un
+//     riferimento del telefono; yaw positivo = a sinistra, pitch positivo = in su), con smorzamento. {t:'recenter'}:
+//     il telefono ha preso la posizione attuale come "avanti" e la vista torna con dolcezza (tuning.recenterSeconds)
+//     a guardare il palco (-Z), pitch 0. In ?debug anche il mouse (tasto premuto e trascinamento).
+//   - CAMMINATA: {t:'move', x, y} (-1..1; x = destra, y = avanti) rispetto alla direzione della vista proiettata
+//     sul piano XZ. Velocita' con smorzamento, posizione limitata a variants[3].walk, quota dell'occhio fissa. Senza
+//     messaggi per moveStaleMs ci si ferma. In ?debug anche W/A/S/D.
+//   - TORCIA: SpotLight attaccata alla camera. Una suora e' rivelata se resta nel fascio per revealSeconds
+//     (bagliore caldo + didascalia con macchina da scrivere). Si possono trovare in qualunque momento.
+//   - SANTA CHIARA: sempre in scena, con bagliore tenue (idleLevel). Quando il giocatore entra a speakDistance metri
+//     (orizzontali) bagliore e luce salgono a pieno (intensifySeconds), compare la didascalia (una sola volta) e il
+//     telefono riceve phase 'santa-chiara', hint e vibrazione. Poi non succede altro.
+const props = defineProps({ net: Object, scene: Object, pane: Object })
 
 const debug = new URLSearchParams(location.search).has('debug')
 const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false
@@ -33,10 +38,10 @@ const peer = props.net.peer
 
 // parametri modificabili dal pannello debug (copia dei valori di default)
 const p = { ...tuning, flashlight: { ...tuning.flashlight } }
-const readout = { found: 0, stage: 'ricerca' }
+const sp = { speakDistance: santaChiara.speakDistance }
+const readout = { found: 0, pos: '' }
 
 const { camera, scene: threeScene } = props.scene
-const TWO_PI = Math.PI * 2
 const rad = (d) => (d * Math.PI) / 180
 const clamp = (x, a, b) => Math.min(b, Math.max(a, x))
 
@@ -48,6 +53,24 @@ let yaw = 0
 let pitch = 0
 let tYaw = 0
 let tPitch = 0
+let recoverT = 0 // > 0: ricentro in corso (s rimasti)
+
+// --- camminata ---
+const walkBox = (() => {
+  const k = props.scene.kind === 'model' ? 'model' : 'placeholder'
+  return aulaConfig.variants?.[3]?.walk?.[k] || { minX: -8, maxX: 8, minZ: -10, maxZ: 10 }
+})()
+const startPos = props.scene.basePose.pos
+let px = clamp(startPos.x, walkBox.minX, walkBox.maxX)
+let pz = clamp(startPos.z, walkBox.minZ, walkBox.maxZ)
+let vx = 0
+let vz = 0
+let stickX = 0
+let stickY = 0
+let lastMoveAt = -1e9
+const keys = { w: false, a: false, s: false, d: false }
+let bobPhase = 0
+let bobAmp = 0
 
 // --- torcia ---
 const spot = new THREE.SpotLight(p.flashlight.color, p.flashlight.intensity, p.flashlight.distance, rad(p.beamAngleDeg), p.flashlight.penumbra, p.flashlight.decay)
@@ -82,7 +105,7 @@ const nuns = suore.map((def) => {
   }
 })
 
-// --- Santa Chiara (4a figura, non rivelabile con la torcia) ---
+// --- Santa Chiara (4a figura, sempre visibile, non rivelabile con la torcia) ---
 const sc = (() => {
   const d = santaChiara
   const feet = new THREE.Vector3(...d.position)
@@ -92,7 +115,6 @@ const sc = (() => {
   holder.add(built.group, built.halo, built.light)
   const cp = props.scene.basePose.pos
   holder.rotation.y = Math.atan2(cp.x - feet.x, cp.z - feet.z)
-  holder.visible = false // presente ma nascosta durante la ricerca; compare con l'avvicinamento
   threeScene.add(holder)
   return {
     holder,
@@ -100,9 +122,8 @@ const sc = (() => {
     mats: built.materials,
     haloMat: built.haloMat,
     light: built.light,
-    glow: 0,
+    glow: d.idleLevel,
     feet,
-    aim: feet.clone().add(new THREE.Vector3(0, 1.7 * d.scale * 0.8, 0)),
   }
 })()
 
@@ -176,27 +197,14 @@ async function loadModels() {
 let unmounted = false
 
 // --- stato ---
-// stage: 'search' (ricerca) | 'wait' (finita, aspetto la didascalia) | 'delay4' (solo ?stadio=4) | 'recenter' |
-//        'approach' | 'arrived'
-let stage = props.direct4 ? 'delay4' : 'search'
-const searching = () => stage === 'search' || stage === 'wait'
 let found = 0
-let lookOn = true
-const mountedAt = performance.now()
-let waitT = 0
-let delay4T = 0
-let recT = 0
-let appT = 0
-let arrivedT = 0
-let fromYaw = 0
-let fromPitch = 0
-let flashK = 1 // 1 = torcia accesa, 0 = spenta
+let scReached = false // Santa Chiara ha parlato (una volta sola)
+let scT = 0 // secondi dall'inizio dell'intensificazione
 let scCap = null // { chars, op, shown }
 function sendState() {
   const net = props.net
-  const late = !searching()
-  net.send({ t: 'phase', phase: late ? 'santa-chiara' : 'stadio3' })
-  net.send({ t: 'hint', text: late ? 'Guarda lo schermo' : found >= nuns.length ? 'Le hai trovate tutte' : 'Illumina le suore' })
+  net.send({ t: 'phase', phase: scReached ? 'santa-chiara' : 'stadio3' })
+  net.send({ t: 'hint', text: scReached ? 'Guarda lo schermo' : 'Illumina le suore e raggiungi Santa Chiara' })
   net.send({ t: 'found', count: found })
 }
 const stopPeer = watch(peer, (v) => v && sendState())
@@ -211,40 +219,9 @@ function reveal(n) {
   if (!cap || cap.state !== 'type') startCaption(i)
   else queue.push(i)
   props.net.send({ t: 'found', count: found })
-  if (found >= nuns.length) props.net.send({ t: 'hint', text: 'Le hai trovate tutte' })
 }
 
-// --- fine della ricerca -> Santa Chiara ---
-function proceed() {
-  if (!searching() && stage !== 'delay4') return
-  lookOn = false
-  queue.length = 0
-  if (cap) cap.state = 'fade'
-  for (const n of nuns) n.inBeam = false
-  if (stage === 'delay4') startApproach()
-  else {
-    stage = 'recenter'
-    recT = 0
-    fromYaw = yaw
-    fromPitch = pitch
-    // yaw: via piu' breve verso 0
-    tYaw = yaw + wrapAngle(0 - yaw)
-    tPitch = 0
-  }
-  readout.stage = stage
-  const net = props.net
-  net.send({ t: 'phase', phase: 'santa-chiara' })
-  net.send({ t: 'hint', text: 'Guarda lo schermo' })
-  net.send({ t: 'vibrate', pattern: [80, 40, 80] })
-}
-function startApproach() {
-  stage = 'approach'
-  appT = 0
-  sc.holder.visible = true
-  readout.stage = stage
-}
-
-// --- didascalie ---
+// --- didascalie delle suore ---
 let cap = null // { i, text, chars, state: 'type' | 'hold' | 'fade', holdT, op, shown }
 const queue = []
 function startCaption(i) {
@@ -273,10 +250,8 @@ function captionStep(dt) {
   } else if (cap.state === 'hold') {
     cap.holdT += dt
     // dopo la pausa sfuma, ma se il fascio e' ancora su di lei resta (a meno che ne aspetti un'altra)
-    // in attesa della fine ricerca la pausa e' piu' corta
-    const hold = stage === 'wait' ? Math.min(1, p.captionHold) : p.captionHold
-    if (cap.holdT >= hold && (queue.length || !n.inBeam || stage === 'wait')) cap.state = 'fade'
-  } else if (n.inBeam && !queue.length && stage === 'search') {
+    if (cap.holdT >= p.captionHold && (queue.length || !n.inBeam)) cap.state = 'fade'
+  } else if (n.inBeam && !queue.length) {
     cap.state = 'hold'
     cap.holdT = 0
   }
@@ -321,68 +296,68 @@ function captionStep(dt) {
 
 // --- frame (chiamato da Stadio2 dopo la posa della camera, prima del rendering) ---
 const easeIO = (x) => -(Math.cos(Math.PI * clamp(x, 0, 1)) - 1) / 2
-const approachEnd = (() => {
-  const a = props.scene.kind === 'model' ? 'model' : 'placeholder'
-  const e = aulaConfig.variants?.[3]?.approach?.[a]
-  return e ? new THREE.Vector3(e.x, e.y, e.z) : props.scene.basePose.pos.clone()
-})()
-const startPos = props.scene.basePose.pos.clone()
 
-function sequenceStep(dt) {
-  const el = (performance.now() - mountedAt) / 1000
-  if (stage === 'search') {
-    if (found >= nuns.length || (found >= 1 && el >= p.minWaitSeconds) || el >= p.maxWaitSeconds) {
-      stage = 'wait'
-      waitT = 0
-      readout.stage = stage
-    }
+// camminata: input (stick + tastiera debug), smorzamento, limiti, ondeggiamento del passo
+function walkStep(dt, yawView) {
+  let ix = stickX
+  let iy = stickY
+  if (performance.now() - lastMoveAt > p.moveStaleMs) ix = iy = 0 // messaggi mancanti (telefono perso): ci si ferma
+  if (debug) {
+    ix += (keys.d ? 1 : 0) - (keys.a ? 1 : 0)
+    iy += (keys.w ? 1 : 0) - (keys.s ? 1 : 0)
   }
-  if (stage === 'wait') {
-    waitT += dt
-    if ((!cap && !queue.length) || waitT >= p.captionWaitMax) proceed()
-  } else if (stage === 'delay4') {
-    delay4T += dt
-    if (delay4T >= p.debugStartDelay) proceed()
-  } else if (stage === 'recenter') {
-    recT += dt
-    const e = easeIO(recT / Math.max(0.05, p.recenterSeconds))
-    yaw = fromYaw + (tYaw - fromYaw) * e
-    pitch = fromPitch * (1 - e)
-    if (recT >= p.recenterSeconds) {
-      yaw = tYaw
-      pitch = 0
-      startApproach()
-    }
-  } else if (stage === 'approach') {
-    appT += dt
-    if (appT >= p.approachSeconds) {
-      appT = p.approachSeconds
-      stage = 'arrived'
-      arrivedT = 0
-      readout.stage = stage
-    }
+  const len = Math.hypot(ix, iy)
+  if (len > 1) {
+    ix /= len
+    iy /= len
   }
+  // avanti = direzione della vista proiettata su XZ; destra = avanti ruotato di 90 gradi in senso orario dall'alto
+  const fx = -Math.sin(yawView)
+  const fz = -Math.cos(yawView)
+  const rx = Math.cos(yawView)
+  const rz = -Math.sin(yawView)
+  const tx = (fx * iy + rx * ix) * p.walkSpeed
+  const tz = (fz * iy + rz * ix) * p.walkSpeed
+  const k = 1 - Math.exp(-p.walkDamp * dt)
+  vx += (tx - vx) * k
+  vz += (tz - vz) * k
+  px += vx * dt
+  pz += vz * dt
+  if (px < walkBox.minX || px > walkBox.maxX) {
+    px = clamp(px, walkBox.minX, walkBox.maxX)
+    vx = 0
+  }
+  if (pz < walkBox.minZ || pz > walkBox.maxZ) {
+    pz = clamp(pz, walkBox.minZ, walkBox.maxZ)
+    vz = 0
+  }
+  const speed = Math.hypot(vx, vz)
+  const norm = clamp(speed / Math.max(0.1, p.walkSpeed), 0, 1)
+  bobAmp += (norm - bobAmp) * (1 - Math.exp(-8 * dt))
+  bobPhase += norm * p.bobFreq * Math.PI * 2 * dt
+  readout.pos = `x ${px.toFixed(1)}  z ${pz.toFixed(1)}`
 }
 
 function frame(dt) {
   dt = Math.min(dt, 0.1)
-  sequenceStep(dt)
-  const e = stage === 'approach' || stage === 'arrived' ? easeIO(appT / Math.max(0.1, p.approachSeconds)) : 0
-  if (searching() || stage === 'delay4') {
-    // orientamento: smorzamento, yaw per la via piu' breve
-    const k = 1 - Math.exp(-p.damp * dt)
-    yaw += wrapAngle(tYaw - yaw) * k
-    pitch += (tPitch - pitch) * k
-  } else if (stage !== 'recenter') {
-    // avvicinamento: lo sguardo sale piano verso il volto di Santa Chiara
-    const ex = startPos.clone().lerp(approachEnd, e)
-    tmpV.copy(sc.aim).sub(ex)
-    const aimPitch = Math.atan2(tmpV.y, Math.hypot(tmpV.x, tmpV.z))
-    yaw = 0
-    pitch = (aimPitch - basePitch) * e * 0.8
+
+  // orientamento: smorzamento, yaw per la via piu' breve. Dopo un ricentro parte lento e poi accelera (~recenterSeconds)
+  let damp = p.damp
+  if (recoverT > 0) {
+    recoverT = Math.max(0, recoverT - dt)
+    const u = 1 - recoverT / Math.max(0.05, p.recenterSeconds)
+    damp = 3.5 + (p.damp - 3.5) * easeIO(u)
   }
-  // avanzamento lungo il corridoio (si somma alla posa e al dondolio impostati da scene.update)
-  if (e > 0) camera.position.addScaledVector(tmpV.subVectors(approachEnd, startPos), e)
+  const kk = 1 - Math.exp(-damp * dt)
+  yaw += wrapAngle(tYaw - yaw) * kk
+  pitch += (tPitch - pitch) * kk
+
+  walkStep(dt, baseYaw + yaw)
+
+  // la posa (con il dondolio) la imposta scene.update: qui si sposta sul piano XZ; quota fissa (+ ondeggiamento)
+  camera.position.x += px - startPos.x
+  camera.position.z += pz - startPos.z
+  if (!reduce) camera.position.y += Math.sin(bobPhase) * p.bobAmount * bobAmp
   camera.rotation.set(basePitch + pitch, baseYaw + yaw, 0, 'YXZ')
   camera.updateMatrixWorld(true)
   camera.getWorldDirection(fwd)
@@ -391,9 +366,7 @@ function frame(dt) {
   // torcia (parametri live dal pannello)
   const fl = p.flashlight
   spot.angle = rad(p.beamAngleDeg)
-  if (stage === 'approach' || stage === 'arrived') flashK = 1 - easeIO(appT / Math.max(0.1, p.flashlightFadeSeconds))
-  spot.intensity = fl.intensity * flashK
-  spot.visible = flashK > 0.001
+  spot.intensity = fl.intensity
   spot.penumbra = fl.penumbra
   spot.decay = fl.decay
   spot.distance = fl.distance
@@ -404,8 +377,8 @@ function frame(dt) {
   for (const n of nuns) {
     tmpV.copy(n.aim).sub(camPos)
     const dist = tmpV.length()
-    n.inBeam = searching() && dist < p.maxDistance && dist > 0.01 && Math.acos(clamp(fwd.dot(tmpV) / dist, -1, 1)) < beam
-    if (!n.revealed && searching()) {
+    n.inBeam = dist < p.maxDistance && dist > 0.01 && Math.acos(clamp(fwd.dot(tmpV) / dist, -1, 1)) < beam
+    if (!n.revealed) {
       n.focus = n.inBeam ? n.focus + dt : Math.max(0, n.focus - dt * p.focusDecay)
       if (n.focus >= p.revealSeconds) reveal(n)
     }
@@ -418,13 +391,25 @@ function frame(dt) {
     }
   }
   captionStep(dt)
-  santaChiaraStep(dt, e)
+  santaChiaraStep(dt)
 }
 
-// Santa Chiara: luce e aureola salgono da 0 a 1 durante l'avvicinamento; all'arrivo la didascalia (macchina da scrivere)
-function santaChiaraStep(dt, e) {
+// Santa Chiara: bagliore tenue (idleLevel); entro speakDistance sale a 1 in intensifySeconds e parla (una volta sola)
+function triggerSanta() {
+  scReached = true
+  scT = 0
+  const net = props.net
+  net.send({ t: 'hint', text: 'Guarda lo schermo' })
+  net.send({ t: 'vibrate', pattern: [80, 40, 80] })
+  net.send({ t: 'phase', phase: 'santa-chiara' })
+}
+
+function santaChiaraStep(dt) {
   const d = santaChiara
-  sc.glow = e
+  if (!scReached && Math.hypot(px - sc.feet.x, pz - sc.feet.z) <= sp.speakDistance) triggerSanta()
+  if (scReached) scT += dt
+  const idle = d.idleLevel
+  sc.glow = scReached ? idle + (1 - idle) * easeIO(scT / Math.max(0.05, d.intensifySeconds)) : idle
   for (const mt of sc.mats) {
     mt.emissive.set(d.glowColor)
     mt.emissiveIntensity = sc.glow * d.glowIntensity
@@ -433,12 +418,10 @@ function santaChiaraStep(dt, e) {
   sc.light.intensity = sc.glow * d.lightIntensity
   const el = scEl.value
   if (!el) return
-  if (stage !== 'arrived') {
+  if (!scReached || scT < p.arrivalDelay) {
     el.style.opacity = '0'
     return
   }
-  arrivedT += dt
-  if (arrivedT < p.arrivalDelay) return
   if (!scCap) scCap = { chars: 0, op: 0, shown: -1 }
   scCap.chars = Math.min(d.caption.length, scCap.chars + p.typeSpeed * dt)
   scCap.op = clamp(scCap.op + dt / 0.6, 0, 1)
@@ -447,7 +430,12 @@ function santaChiaraStep(dt, e) {
     scCap.shown = shown
     scTextEl.value.textContent = '«' + d.caption.slice(0, shown) + (shown >= d.caption.length ? '»' : '')
   }
-  // centrata sotto di lei (ai piedi, proiettati sullo schermo), tenuta dentro lo schermo
+  // centrata sotto di lei (ai piedi, proiettati sullo schermo), tenuta dentro lo schermo; nascosta se e' dietro la camera
+  tmpV.copy(sc.feet).applyMatrix4(camera.matrixWorldInverse)
+  if (tmpV.z > -0.1) {
+    el.style.opacity = '0'
+    return
+  }
   tmpV.copy(sc.feet).project(camera)
   const W = window.innerWidth
   const H = window.innerHeight
@@ -470,7 +458,7 @@ function updateVignette() {
   if (!el) return
   const H = window.innerHeight
   const r = (Math.tan(rad(p.beamAngleDeg)) / Math.tan(rad(camera.fov / 2))) * (H / 2)
-  const vg = p.vignette * flashK
+  const vg = p.vignette
   const key = r.toFixed(0) + '|' + vg.toFixed(2)
   if (key === lastVigKey) return
   lastVigKey = key
@@ -479,7 +467,6 @@ function updateVignette() {
 
 // --- input ---
 function onLook(m) {
-  if (!lookOn) return
   const y = Number(m.yaw)
   const pt = Number(m.pitch)
   if (!Number.isFinite(y) || !Number.isFinite(pt)) return
@@ -489,6 +476,23 @@ function onLook(m) {
   tPitch = clamp(pt * p.gyroSensitivity, -lim, lim)
 }
 
+// il telefono ha preso la sua posizione attuale come "avanti": la vista torna dolcemente verso il palco (yaw 0, pitch 0)
+// senza salti (l'orientamento visibile insegue il bersaglio con smorzamento lento all'inizio)
+function onRecenter() {
+  tYaw = yaw + wrapAngle(0 - yaw)
+  tPitch = 0
+  recoverT = p.recenterSeconds
+}
+
+function onMove(m) {
+  const x = Number(m.x)
+  const y = Number(m.y)
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return
+  stickX = clamp(x, -1, 1)
+  stickY = clamp(y, -1, 1)
+  lastMoveAt = performance.now()
+}
+
 // debug: mouse con il tasto premuto
 let dragging = false
 function onMouseDown(e) {
@@ -496,13 +500,34 @@ function onMouseDown(e) {
   dragging = true
 }
 function onMouseMove(e) {
-  if (!dragging || !lookOn) return
+  if (!dragging) return
   const lim = rad(p.pitchLimitDeg)
   tYaw -= e.movementX * p.debugDragSensitivity * p.gyroSensitivity
   tPitch = clamp(tPitch - e.movementY * p.debugDragSensitivity * p.gyroSensitivity, -lim, lim)
 }
 function onMouseUp() {
   dragging = false
+}
+function keyTarget(e) {
+  const t = e.target
+  return t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)
+}
+function onKey(e, down) {
+  if (keyTarget(e)) return
+  const k = e.key.toLowerCase()
+  if (k in keys) keys[k] = down
+}
+const onKeyDown = (e) => onKey(e, true)
+const onKeyUp = (e) => onKey(e, false)
+function onBlur() {
+  for (const k in keys) keys[k] = false
+}
+
+// debug: mi metto a ~75% di speakDistance da Santa Chiara (sul corridoio centrale, dentro i limiti)
+function teleportToSanta() {
+  px = clamp(sc.feet.x, walkBox.minX, walkBox.maxX)
+  pz = clamp(sc.feet.z + Math.max(2.5, sp.speakDistance * 0.75), walkBox.minZ, walkBox.maxZ)
+  vx = vz = 0
 }
 
 // --- pannello debug ---
@@ -512,17 +537,16 @@ watch(
   (pn) => {
     if (!pn || folder) return
     folder = pn.addFolder({ title: 'Stadio 3' })
+    folder.addBinding(p, 'walkSpeed', { label: 'Velocità camminata (m/s)', min: 0.5, max: 6, step: 0.1 })
+    folder.addBinding(sp, 'speakDistance', { label: 'Distanza parlata S. Chiara (m)', min: 1, max: 12, step: 0.5 })
     folder.addBinding(p, 'gyroSensitivity', { label: 'Sensibilità', min: 0.2, max: 3, step: 0.05 })
     folder.addBinding(p, 'beamAngleDeg', { label: 'Angolo fascio (°)', min: 5, max: 40, step: 0.5 })
     folder.addBinding(p.flashlight, 'intensity', { label: 'Intensità torcia', min: 0, max: 200, step: 1 })
     folder.addBinding(p, 'revealSeconds', { label: 'Tempo rivelazione (s)', min: 0.2, max: 6, step: 0.1 })
     folder.addBinding(readout, 'found', { label: 'Trovate', readonly: true, min: 0, max: 3, format: (v) => String(v) })
+    folder.addBinding(readout, 'pos', { label: 'Posizione', readonly: true })
     folder.addButton({ title: 'Rivela tutte' }).on('click', () => nuns.forEach(reveal))
-    folder.addBinding(p, 'minWaitSeconds', { label: 'Attesa minima (s)', min: 5, max: 120, step: 1 })
-    folder.addBinding(p, 'maxWaitSeconds', { label: 'Attesa massima (s)', min: 10, max: 240, step: 1 })
-    folder.addBinding(p, 'approachSeconds', { label: 'Durata avvicinamento (s)', min: 2, max: 30, step: 0.5 })
-    folder.addBinding(readout, 'stage', { label: 'Fase', readonly: true })
-    folder.addButton({ title: 'Vai a Santa Chiara' }).on('click', () => proceed())
+    folder.addButton({ title: 'Teletrasporta davanti a Santa Chiara' }).on('click', teleportToSanta)
   },
   { immediate: true }
 )
@@ -534,19 +558,29 @@ onMounted(() => {
     window.addEventListener('mousedown', onMouseDown)
     window.addEventListener('mousemove', onMouseMove)
     window.addEventListener('mouseup', onMouseUp)
+    window.addEventListener('keydown', onKeyDown)
+    window.addEventListener('keyup', onKeyUp)
+    window.addEventListener('blur', onBlur)
   }
   updateVignette()
 })
 const offLook = props.net.on('look', onLook)
+const offRecenter = props.net.on('recenter', onRecenter)
+const offMove = props.net.on('move', onMove)
 
 onBeforeUnmount(() => {
   unmounted = true
   stopPeer()
   offFrame()
   offLook()
+  offRecenter()
+  offMove()
   window.removeEventListener('mousedown', onMouseDown)
   window.removeEventListener('mousemove', onMouseMove)
   window.removeEventListener('mouseup', onMouseUp)
+  window.removeEventListener('keydown', onKeyDown)
+  window.removeEventListener('keyup', onKeyUp)
+  window.removeEventListener('blur', onBlur)
   try {
     folder?.dispose()
   } catch {}

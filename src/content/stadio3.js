@@ -29,8 +29,9 @@ export const suore = [
   // opzionale per ogni suora: model: '/models/altra-suora.glb' (altrimenti vale tuning.model.url)
 ]
 
-// Santa Chiara: la quarta e ultima figura. Sta sul palco, al centro; non si trova con la torcia: compare quando la
-// camera le si avvicina (alla fine della ricerca delle suore). `position` = punto dei PIEDI (coordinate dell'aula segnaposto).
+// Santa Chiara: la quarta e ultima figura. Sta sul palco, al centro, sempre visibile fin dall'inizio dello stadio con
+// un bagliore tenue (idleLevel). Non si trova con la torcia: quando il giocatore arriva a speakDistance metri da lei
+// (distanza orizzontale) bagliore e luce salgono a pieno in intensifySeconds e compare la sua didascalia (una volta sola). `position` = punto dei PIEDI (coordinate dell'aula segnaposto).
 // Segnaposto: come la suora ma piu' alta (scale), veste avorio, aureola e luce calda. Modello opzionale: /models/santa-chiara.glb
 // (stesse convenzioni di suora.glb: piedi nell'origine, rivolta verso +Z, alta ~1,7 m prima della scala `scale`).
 export const santaChiara = {
@@ -38,6 +39,9 @@ export const santaChiara = {
   position: [0, 0.9, -16.5],
   caption:
     'Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore. Ut enim ad minim veniam, quis nostrud exercitation ullamco laboris nisi ut aliquip.',
+  speakDistance: 4, // m (orizzontali): entro questa distanza si illumina e parla
+  idleLevel: 0.3, // livello di bagliore/luce/aureola prima di parlare (0..1), cosi' si vede al buio
+  intensifySeconds: 1.5, // tempo per salire da idleLevel a 1
   scale: 1.15, // rispetto alla suora
   color: 0xe9e0cc, // veste avorio
   glowColor: 0xffd9a0,
@@ -55,21 +59,18 @@ export const santaChiara = {
 }
 
 export const tuning = {
-  // fine della ricerca delle suore: si passa a Santa Chiara quando
-  //  - le hai trovate tutte, oppure
-  //  - ne hai trovata almeno 1 e sono passati minWaitSeconds dall'inizio dello stadio, oppure
-  //  - sono passati maxWaitSeconds (anche senza nessuna).
-  // Se una didascalia e' ancora in scrittura si aspetta che finisca (al massimo captionWaitMax secondi).
-  minWaitSeconds: 45,
-  maxWaitSeconds: 90,
-  captionWaitMax: 6,
-  // poi: ricentra la camera (recenterSeconds), avanza lungo il corridoio (approachSeconds; percorso in
-  // aula/config.js variants[3].approach) mentre la torcia si spegne (flashlightFadeSeconds)
-  recenterSeconds: 2,
-  approachSeconds: 8,
-  flashlightFadeSeconds: 3,
-  arrivalDelay: 0.6, // pausa all'arrivo prima della didascalia di Santa Chiara
-  debugStartDelay: 2.8, // ?debug&stadio=4: attesa (la stanza appare dal nero) prima di avviare l'avvicinamento
+  // camminata (stadio 3): velocita' a stick pieno (m/s), smorzamento di accelerazione/decelerazione (piu' alto = piu'
+  // pronto), ritardo oltre il quale senza messaggi `move` ci si ferma (ms), lieve ondeggiamento del passo (m; spento con
+  // prefers-reduced-motion) e sua frequenza (passi/s a stick pieno)
+  walkSpeed: 2.2,
+  walkDamp: 6,
+  moveStaleMs: 500,
+  bobAmount: 0.02,
+  bobFreq: 1.8,
+  // dopo `recenter` dal telefono la vista torna avanti (verso il palco) con una dissolvenza di questa durata (s)
+  recenterSeconds: 0.8,
+  // didascalia di Santa Chiara: pausa dopo che comincia ad illuminarsi (s)
+  arrivalDelay: 0.3,
 
   // rivelazione: tempo (s) con il fascio sulla suora; fuori dal fascio il contatore scende di focusDecay s al secondo
   revealSeconds: 1.5,

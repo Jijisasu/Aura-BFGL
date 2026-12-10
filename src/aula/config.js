@@ -53,11 +53,13 @@ export const aulaConfig = {
       modelUrl: '/models/aula3.glb',
       modelTransform: { scale: 1, x: 0, y: 0, z: 0, rotY: 0 },
       camera: { placeholder: null, model: null },
-      // Avvicinamento a Santa Chiara (fine stadio 3): punto d'arrivo dell'occhio (m), in linea retta dalla posa
-      // della camera (lungo il corridoio centrale); la camera guarda verso il palco. Regola `model` per aula3.glb.
-      approach: {
-        placeholder: { x: 0, y: 1.9, z: -7.5 },
-        model: { x: 0, y: 1.7, z: -7.5 },
+      // Limiti di camminata (stadio 3), in metri, sul piano XZ: { minX, maxX, minZ, maxZ }. La camera resta all'altezza
+      // d'occhio della posa e si muove solo dentro questo rettangolo. Segnaposto: pareti a x = +-9 (margine 0,5 m);
+      // minZ = 2,5 m davanti a Santa Chiara (z = -16,5), quindi mai sul palco; maxZ resta nella parte alta delle file
+      // (il pavimento sale verso l'ingresso e l'occhio e' a quota fissa). Regola `model` per aula3.glb.
+      walk: {
+        placeholder: { minX: -8.5, maxX: 8.5, minZ: -14, maxZ: 12 },
+        model: { minX: -6, maxX: 6, minZ: -10, maxZ: 10 },
       },
     },
   },

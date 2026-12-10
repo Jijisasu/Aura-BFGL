@@ -1,21 +1,19 @@
 // Telefono finto da riga di comando: fa da telefono per provare l'intera storia senza telefono vero.
-//   node scripts/telefono-finto.mjs <host> <CODICE> [--una]
+//   node scripts/telefono-finto.mjs <host> <CODICE>
 // <host>: es. localhost:8787 (ws), ws://localhost:8787, wss://mio-worker.workers.dev (o solo il nome host: wss).
 // Stadio 1: soffia (mic 0.8, 20/s). Stadio 2 fase A: swipe lenti singoli (v 1.2 ogni 4 s) finche' i 3 scomparti sono visti.
 // Fase B: dito frenetico: colpi di ~250 ms con drag dx=+35 a 30/s, rilascio swipe v 2.5, pausa 80 ms, e da capo.
-// Stadio 3: spazza lo sguardo (look) con yaw da -pi a +pi e ritorno a 0,25 rad/s, pitch fisso -0,1, 30 messaggi/s:
-// il fascio (14 gradi) resta su ogni suora per ~1,9 s (> 1,5 s di rivelazione).
-// Con --una (terzo argomento): spazza solo finche' trovata >= 1 suora, poi resta fermo guardando verso il pavimento
-// (yaw 0,  pitch -1,2 rad: lontano da tutte le suore), cosi' scatta la regola dei 45 s.
-// Esce con 0 quando e' arrivata la fase 'santa-chiara' e sono passati altri 12 s (per lasciare avvenire
-// l'avvicinamento), con 1 dopo 260 s. Stampa i tempi.
+// Stadio 3: prima spazza lo sguardo (look) con yaw da -pi a +pi e ritorno a 0,25 rad/s, pitch fisso -0,1, 30 messaggi/s
+// (il fascio di 14 gradi resta su ogni suora per ~1,9 s > 1,5 s di rivelazione) per al massimo ~25 s o finche' ne ha
+// trovate >= 2. Poi invia {t:'recenter'} e look yaw 0 / pitch 0, e cammina in avanti ({t:'move', x:0, y:1}, 20/s) verso
+// Santa Chiara finche' non arriva la fase 'santa-chiara' (ne stampa il tempo). Allora rilascia il joystick
+// ({t:'move', x:0, y:0}), aspetta 6 s ed esce con 0. Esce con 1 dopo 200 s.
 // Serve Node 24 (WebSocket globale).
 
 const argv = process.argv.slice(2)
-const una = argv.includes('--una')
 const [hostArg, codeArg] = argv.filter((a) => !a.startsWith('--'))
 if (!hostArg || !codeArg) {
-  console.error('Uso: node scripts/telefono-finto.mjs <host|ws://host|wss://host> <CODICE> [--una]')
+  console.error('Uso: node scripts/telefono-finto.mjs <host|ws://host|wss://host> <CODICE>')
   process.exit(2)
 }
 const code = codeArg.toUpperCase().replace(/[^A-Z0-9]/g, '')
@@ -46,7 +44,7 @@ function done(code, msg) {
   } catch {}
   process.exit(code)
 }
-setTimeout(() => done(1, `TIMEOUT: 260 s senza arrivare alla fase santa-chiara (trovate: ${found}/3)`), 260_000)
+setTimeout(() => done(1, `TIMEOUT: 200 s senza arrivare alla fase santa-chiara (trovate: ${found}/3)`), 200_000)
 
 // --- Stadio 1: soffio ---
 every(50, () => {
@@ -88,30 +86,37 @@ every(33, () => {
   }
 })
 
-// --- Stadio 3: spazzata dello sguardo ---
+// --- Stadio 3: spazzata dello sguardo, poi cammino verso Santa Chiara ---
 // yaw: onda triangolare tra -pi e +pi (positivo = a sinistra); 0,25 rad/s; pitch -0,1 rad (le suore stanno un po' piu' in basso)
 const SWEEP_RATE = 0.25
+const SWEEP_MAX_MS = 25_000
+let s3 = 'sweep' // sweep | walk | done
 let sweepStart = 0
-let holding = false
+let walkAt = 0 // si parte a camminare dopo ~1,2 s: la vista deve prima essersi riallineata al recenter
 every(33, () => {
-  if (phase !== 'stadio3') return // dopo 'santa-chiara' lo sguardo non serve piu'
+  if (phase !== 'stadio3' || s3 !== 'sweep') return
   const now = Date.now()
   if (!sweepStart) {
     sweepStart = now
     log('-> inizio spazzata dello sguardo (stadio 3)')
   }
-  if (una && found >= 1) {
-    if (!holding) {
-      holding = true
-      log('-> trovata 1 suora (--una): resto fermo guardando il pavimento')
-    }
-    send({ t: 'look', yaw: 0, pitch: -1.2 })
+  if (found >= 2 || now - sweepStart > SWEEP_MAX_MS) {
+    s3 = 'walk'
+    log(`-> fine spazzata (trovate: ${found}/3): recenter, sguardo dritto, cammino in avanti`)
+    send({ t: 'recenter' })
+    send({ t: 'look', yaw: 0, pitch: 0 })
+    walkAt = now + 1200
     return
   }
   const period = (2 * (2 * Math.PI)) / SWEEP_RATE
   const ph = (((now - sweepStart) / 1000) % period) / period // 0..1
   const tri = ph < 0.5 ? ph * 2 : 2 - ph * 2 // 0..1..0
   send({ t: 'look', yaw: -Math.PI + tri * 2 * Math.PI, pitch: -0.1 })
+})
+every(50, () => {
+  if (s3 !== 'walk') return
+  send({ t: 'look', yaw: 0, pitch: 0 })
+  if (Date.now() >= walkAt) send({ t: 'move', x: 0, y: 1 })
 })
 
 function connect() {
@@ -143,8 +148,10 @@ function connect() {
     if (m.t === 'phase') {
       phase = m.phase
       if (phase === 'santa-chiara') {
-        log(`fase santa-chiara dopo ${((Date.now() - t0) / 1000).toFixed(1)} s (trovate: ${found}/3): attendo 12 s per l'avvicinamento`)
-        setTimeout(() => done(0, 'OK: fase santa-chiara ricevuta e 12 s di avvicinamento trascorsi'), 12_000)
+        s3 = 'done'
+        send({ t: 'move', x: 0, y: 0 })
+        log(`fase santa-chiara dopo ${((Date.now() - t0) / 1000).toFixed(1)} s (trovate: ${found}/3): rilascio il joystick e attendo 6 s`)
+        setTimeout(() => done(0, 'OK: fase santa-chiara ricevuta e 6 s trascorsi'), 6_000)
       }
     } else if (m.t === 'seen') seen = Number(m.count) || 0
     else if (m.t === 'found') found = Number(m.count) || 0
