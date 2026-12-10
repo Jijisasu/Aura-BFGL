@@ -1,4 +1,4 @@
-# CRYPTA 1569 (Nebbia e Aula Magna)
+# CRYPTA 1565 (Nebbia e Aula Magna)
 
 Webapp Vue 3 + Vite + Three.js con backend Cloudflare Worker + Durable Object. Due dispositivi:
 
@@ -7,15 +7,15 @@ Webapp Vue 3 + Vite + Three.js con backend Cloudflare Worker + Durable Object. D
 
 ## Layout, font e logo
 
-Il layout segue il wireframe "CRYPTA 1569" in 5 fasi: **01** ingresso e sincronizzazione (QR), **02** livello 01 La Superficie (soffio), **03** livello 02 Il Sottosuolo (swipe), **04** livello 03 L'Eco (giroscopio), **05** chiusura e reset (automatica).
+Il layout segue il wireframe "CRYPTA 1565" in 5 fasi: **01** ingresso e sincronizzazione (QR), **02** livello 01 La Superficie (soffio), **03** livello 02 Il Sottosuolo (swipe), **04** livello 03 L'Eco (giroscopio), **05** chiusura e reset (automatica).
 
 - **Font** (dichiarati in `src/style.css`, file in `public/fonts/`): `Garabosse-Nonpareille.otf` (serif, variabile CSS `--font-serif`) per titoli grandi, nomi dei livelli, testi di narrazione, didascalie e sottotitoli; `AlteHaasGroteskBold.ttf` (grottesco bold, `--font-ui`) per etichette, badge, pulsanti, contatori e suggerimenti. Hanno un solo peso: `font-synthesis: none` evita grassetti e corsivi finti.
-- **Logo**: `src/assets/logo-crypta.svg` (tracciati neri senza riempimento), usato dal componente `Logo.vue` come maschera CSS: prende il `color` del contenitore, quindi si legge sia sulla nebbia chiara sia sulle scene scure. Titolo del display: logo + "CRYPTA 1569".
+- **Logo**: `src/assets/logo-crypta.svg` (tracciati neri senza riempimento), usato dal componente `Logo.vue` come maschera CSS: prende il `color` del contenitore, quindi si legge sia sulla nebbia chiara sia sulle scene scure. Titolo del display: logo + "CRYPTA 1565".
 - **Badge**: `LevelBadge.vue`, pillola con bordo in alto a sinistra, maiuscolo grottesco ("LIVELLO 01 · SUPERFICIE", "LIVELLO 02 · SOTTOSUOLO", "LIVELLO 03 · L'ECO").
 
 ## Fase 01: ingresso e sincronizzazione
 
-Display: nebbia chiara, logo, "CRYPTA 1569", QR e "Scansiona per entrare" (`PairCard.vue`, modalita' `entry`). Appena il telefono si collega al posto del QR compare "Premi INIZIA sul telefono". Il soffio viene **ignorato** finche' il telefono non invia `{t:'inizia'}` (nel frattempo il display manda al telefono `phase: ingresso`).
+Display: nebbia chiara, logo, "CRYPTA 1565", QR e "Scansiona per entrare" (`PairCard.vue`, modalita' `entry`). Appena il telefono si collega al posto del QR compare "Premi INIZIA sul telefono". Il soffio viene **ignorato** finche' il telefono non invia `{t:'inizia'}` (nel frattempo il display manda al telefono `phase: ingresso`).
 
 Telefono: titolo "Web-app CRYPTA", "Connesso allo schermo", elenco dei 3 sensori (Microfono, Touch, Giroscopio / IMU) e grande pulsante **INIZIA**. Un solo tocco chiede tutti i permessi nello stesso gesto: microfono (`getUserMedia` + `AudioContext`) e, su iOS, `DeviceOrientationEvent.requestPermission`. Poi ogni voce mostra OK / Non disponibile. Il **microfono e' obbligatorio** (se manca resta l'errore e il pulsante diventa "Riprova"); il **giroscopio no**: se non c'e' si guarda trascinando il dito (stadio 3). Con il permesso dato, il giroscopio e' gia' attivo nello stadio 3 e il pulsante "Tocca per usare il movimento" non compare; resta come ripiego se il permesso non e' stato dato. Con `?debug&scena=aula` si parte subito, e il pulsante debug "Tieni premuto per soffiare" avvia comunque.
 

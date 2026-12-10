@@ -287,7 +287,9 @@ function startHold() {
   holdT = 0
   night = 1
   finita.value = true
-  omega = 0
+  // la ruota NON si ferma: continua a girare (anzi accelera un poco) finche' lo schermo e' nero
+  const dir = Math.sign(omega) || 1
+  omega = dir * Math.max(Math.abs(omega), p.speedThreshold * 1.2)
   if (capEl.value) capEl.value.style.opacity = '0'
 }
 
@@ -474,7 +476,12 @@ function frame(now) {
     drum?.update(dt)
     if (drumGroup) drumGroup.rotation.y = theta
   }
-  if (mode === 'hold') readout.night = 1
+  if (mode === 'hold') {
+    readout.night = 1
+    // nessun attrito durante la pausa di buio: la rotazione prosegue e accelera leggermente (+15%/s)
+    omega = clamp(omega * Math.exp(0.15 * dt), -40, 40)
+    theta += omega * dt
+  }
   endingStep(dt)
   scene?.update(dt, now / 1000, 1, props.stopAt ?? 0.5)
   fogStep(dt, now)
