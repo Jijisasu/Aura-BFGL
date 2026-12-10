@@ -1,31 +1,39 @@
 import * as THREE from 'three'
 import { buildPlaceholder } from './placeholder.js'
 
-// Carica /models/aula.glb se esiste, altrimenti costruisce l'aula segnaposto.
-// Ritorna { root, kind: 'model' | 'placeholder' }. Non lancia mai: in caso di errore usa il segnaposto.
-export async function loadRoom(config) {
+// Carica un .glb solo se e' valido: l'hosting puo' rispondere con index.html (fallback SPA) al posto di un 404,
+// quindi controllo i 4 byte "glTF". Ritorna un Group con la trasformazione applicata, oppure null. Non lancia mai.
+export async function loadGlb(url, transform = {}) {
   try {
-    const res = await fetch(config.modelUrl, { cache: 'no-cache' })
+    const res = await fetch(url, { cache: 'no-cache' })
     if (res.ok) {
       const buf = await res.arrayBuffer()
-      // L'hosting puo' rispondere con index.html (fallback SPA) al posto di un 404: controllo i 4 byte "glTF"
       const magic = new TextDecoder().decode(new Uint8Array(buf, 0, Math.min(4, buf.byteLength)))
       if (magic === 'glTF') {
         const { GLTFLoader } = await import('three/addons/loaders/GLTFLoader.js')
-        const base = config.modelUrl.slice(0, config.modelUrl.lastIndexOf('/') + 1)
+        const base = url.slice(0, url.lastIndexOf('/') + 1)
         const gltf = await new Promise((resolve, reject) => new GLTFLoader().parse(buf, base, resolve, reject))
         const root = new THREE.Group()
-        const t = config.modelTransform || {}
+        const t = transform || {}
         root.add(gltf.scene)
         root.scale.setScalar(t.scale ?? 1)
         root.position.set(t.x ?? 0, t.y ?? 0, t.z ?? 0)
         root.rotation.y = t.rotY ?? 0
-        console.info('[aula] modello caricato:', config.modelUrl)
-        return { root, kind: 'model' }
+        console.info('[modelli] caricato:', url)
+        return root
       }
     }
   } catch (e) {
-    console.warn('[aula] modello non utilizzabile, uso il segnaposto:', e?.message || e)
+    console.warn('[modelli] non utilizzabile (' + url + '):', e?.message || e)
   }
+  return null
+}
+
+// Carica il modello dell'aula (variante 1 = /models/aula.glb, variante 2 = /models/aula2.glb, vedi config.variants)
+// oppure costruisce l'aula segnaposto. Ritorna { root, kind: 'model' | 'placeholder' }. Non lancia mai.
+export async function loadRoom(config, variant = 1) {
+  const src = variant === 1 ? config : { ...config, ...(config.variants?.[variant] || {}) }
+  const root = await loadGlb(src.modelUrl, src.modelTransform)
+  if (root) return { root, kind: 'model' }
   return { root: buildPlaceholder(), kind: 'placeholder' }
 }

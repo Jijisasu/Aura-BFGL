@@ -1,14 +1,17 @@
 <script setup>
 import { onMounted, onBeforeUnmount, ref, watch } from 'vue'
-import QRCode from 'qrcode'
+import PairCard from './PairCard.vue'
 import { createAulaScene } from '../aula/scene.js'
 import { aulaConfig } from '../aula/config.js'
 import { createFogLayer } from '../fogLayer.js'
 import { title, paragraphs, timing } from '../content/intro.js'
+import { tuning as tuning2 } from '../content/stadio2.js'
 
 // Stadio 1 (display): l'aula 3D e' dietro alla nebbia. Il soffio dal telefono ({t:"mic", level})
 // fa avanzare un progresso 0..1 che non scende mai e guida camera, testi e nebbia.
 const props = defineProps({ net: Object, code: String })
+// 'done': lo stadio e' finito e la nebbia e' fitta da un po': il genitore passa allo stadio 2
+const emit = defineEmits(['done'])
 
 const query = new URLSearchParams(location.search)
 const debug = query.has('debug')
@@ -24,11 +27,9 @@ const fogEl = ref(null)
 const veil = ref(null)
 const slide = ref(null)
 const paneHost = ref(null)
-const qr = ref('')
 const text = ref('')
 const isTitle = ref(false)
 const blown = ref(false) // c'e' gia' stato almeno un soffio
-const joinUrl = `${location.origin}/c/${props.code}`
 const peer = props.net.peer
 const everPaired = ref(false) // per distinguere "in attesa" da "telefono disconnesso"
 watch(peer, (v) => v && (everPaired.value = true), { immediate: true })
@@ -50,6 +51,10 @@ let ended = false
 let endTimer = 0
 let held = false // soffio simulato col pulsante di debug
 let micLevel = 0
+let veilK = 0.5 // opacita' massima del velo (sale a 1 a fine stadio)
+let denseT = 0 // da quanti secondi la nebbia e' completamente fitta
+let skipping = false // debug: salto diretto allo stadio 2
+let handedOff = false
 let lastMicAt = 0
 
 // stato dei testi: idle | in | show | out
@@ -105,7 +110,7 @@ function updateText(dt) {
   const fadeIn = reduce ? 0.2 : timing.fadeIn
   const fadeOut = reduce ? 0.2 : timing.fadeOut
   let want = progress > 0 ? Math.min(LAST, Math.floor(progress * STAGES.length)) : -1
-  if (ended) want = endTimer >= timing.endHold ? -1 : LAST
+  if (ended) want = skipping || endTimer >= timing.endHold ? -1 : LAST
 
   let op = 0
   if (tState === 'idle') {
@@ -146,11 +151,20 @@ function updateText(dt) {
 }
 
 // --- Fine e ripartenza ---
-function finish() {
+function finish(silent = false) {
   ended = true
   endTimer = 0
   sendState()
-  props.net.send({ t: 'vibrate', pattern: [60, 40, 60] })
+  if (!silent) props.net.send({ t: 'vibrate', pattern: [60, 40, 60] })
+}
+
+// Debug: salta subito alla transizione verso lo stadio 2
+function skipToStage2() {
+  if (!ended) {
+    progress = 1
+    finish(true)
+  }
+  skipping = true
 }
 
 function restart() {
@@ -159,6 +173,9 @@ function restart() {
   endTimer = 0
   tState = 'idle'
   shown = -1
+  veilK = 0.5
+  denseT = 0
+  skipping = false
   text.value = ''
   blown.value = false
   if (slide.value) slide.value.style.opacity = '0'
@@ -193,7 +210,20 @@ function frame(now) {
   scene?.update(dt, now / 1000, progress, params.stopAt)
   fogLayer?.update(dt, now / 1000, s, ended)
   // velo sotto la nebbia: garantisce una copertura piena quando la nebbia e' chiusa
-  if (veil.value) veil.value.style.opacity = String((ended ? 0.8 : 0.5) * (1 - (fogLayer?.clear ?? 0)))
+  // a fine stadio il velo sale fino a coprire del tutto (cosi' il cambio stanza non si vede)
+  veilK += ((ended ? 1 : 0.5) - veilK) * (1 - Math.exp(-(skipping ? 8 : 2) * dt))
+  const clear = fogLayer?.clear ?? 0
+  if (veil.value) veil.value.style.opacity = String(veilK * (1 - clear))
+
+  // passaggio allo stadio 2: testo sparito, nebbia piena da ~2 s
+  if (ended && !handedOff) {
+    if (veilK > 0.99 && clear < 0.01) denseT += dt
+    const textGone = tState === 'idle' && (skipping || endTimer >= timing.endHold)
+    if (textGone && denseT >= (skipping ? 0.2 : tuning2.handoffDelay)) {
+      handedOff = true
+      emit('done', { stopAt: params.stopAt })
+    }
+  }
 
   sendProgress()
   readout.level = level
@@ -219,6 +249,8 @@ async function setupPane() {
   blow.element.addEventListener('pointerdown', () => (held = true))
   pane.addButton({ title: 'Salta alla fine' }).on('click', () => (progress = 1))
   pane.addButton({ title: 'Ricomincia stadio' }).on('click', restart)
+  const f2 = pane.addFolder({ title: 'Stadio 2' })
+  f2.addButton({ title: 'Vai al secondo stadio' }).on('click', skipToStage2)
   const f = pane.addFolder({ title: 'Telefono finto' })
   f.addButton({ title: 'Apri telefono finto' }).on('click', () => {
     window.open(`/c/${props.code}?debug`, '_blank')
@@ -227,9 +259,6 @@ async function setupPane() {
 const release = () => (held = false)
 
 onMounted(() => {
-  QRCode.toDataURL(joinUrl, { margin: 1, width: 360, color: { dark: '#2f3943', light: '#ffffff' } }).then(
-    (url) => (qr.value = url)
-  )
   scene = createAulaScene(aulaEl.value, { reduceMotion: reduce })
   fogLayer = createFogLayer(fogEl.value, params)
   offMic = props.net.on('mic', (m) => {
@@ -273,12 +302,7 @@ onBeforeUnmount(() => {
     </div>
 
     <!-- Nessun telefono: QR e codice -->
-    <div v-if="!peer && !skipPairing" class="card">
-      <img v-if="qr" :src="qr" alt="QR code" width="180" height="180" />
-      <div class="code">{{ code }}</div>
-      <p>Inquadra con il telefono</p>
-      <small v-if="everPaired" role="status">Telefono disconnesso</small>
-    </div>
+    <PairCard v-if="!peer && !skipPairing" :code="code" :ever-paired="everPaired" />
     <p v-else-if="!blown" class="hint">Soffia nel telefono</p>
 
     <div v-if="debug" ref="paneHost" class="pane"></div>
@@ -357,40 +381,6 @@ onBeforeUnmount(() => {
   color: #2f3943;
   text-shadow: 0 0 12px rgba(255, 255, 255, 0.7);
   pointer-events: none;
-}
-.card {
-  position: absolute;
-  left: 50%;
-  top: 50%;
-  transform: translate(-50%, -50%);
-  padding: 16px 20px 14px;
-  text-align: center;
-  color: #3d4752;
-  background: rgba(255, 255, 255, 0.82);
-  border-radius: 16px;
-  box-shadow: 0 6px 30px rgba(40, 50, 60, 0.15);
-}
-.card img {
-  display: block;
-  margin: 0 auto;
-  border-radius: 8px;
-}
-.code {
-  margin-top: 8px;
-  font-size: 28px;
-  font-weight: 600;
-  letter-spacing: 0.3em;
-  padding-left: 0.3em;
-}
-.card p {
-  margin: 4px 0 0;
-  font-size: 15px;
-}
-.card small {
-  display: block;
-  margin-top: 6px;
-  font-size: 12px;
-  color: #8a5a44;
 }
 .pane {
   position: absolute;

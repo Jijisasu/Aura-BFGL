@@ -5,7 +5,7 @@ import { aulaConfig } from './config.js'
 const easeInOutSine = (x) => -(Math.cos(Math.PI * x) - 1) / 2
 const lerp = (a, b, t) => a + (b - a) * t
 
-function disposeObject(root) {
+export function disposeObject(root) {
   root.traverse((o) => {
     o.geometry?.dispose()
     const mats = o.material ? (Array.isArray(o.material) ? o.material : [o.material]) : []
@@ -21,7 +21,9 @@ function disposeObject(root) {
 //  - ready: Promise risolta quando la stanza (modello o segnaposto) e' pronta
 //  - update(dt, time, u, stop): u = avanzamento 0..1 (ease-in-out), stop = frazione del percorso a cui
 //    fermarsi. La camera reale insegue il bersaglio con uno smorzamento: scivola, non salta mai.
-export function createAulaScene(container, { reduceMotion = false } = {}) {
+//  - variant 2 (stadio 2): camera ferma sul punto di arresto dello stadio 1 (o sulla posa di config.variants[2]);
+//    stopFraction e' la frazione del percorso 1 dove si e' fermato lo stadio 1. basePose = posa senza dondolio.
+export function createAulaScene(container, { reduceMotion = false, variant = 1, stopFraction } = {}) {
   const cfg = aulaConfig
   const renderer = new THREE.WebGLRenderer({ antialias: true })
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2))
@@ -39,6 +41,7 @@ export function createAulaScene(container, { reduceMotion = false } = {}) {
   let path = null
   let f = 0 // posizione attuale sul percorso (0..1), inseguita con smorzamento
   let kind = null
+  let basePose = null
   let disposed = false
   const pos = new THREE.Vector3()
   const look = new THREE.Vector3()
@@ -54,10 +57,20 @@ export function createAulaScene(container, { reduceMotion = false } = {}) {
   const ro = new ResizeObserver(resize)
   ro.observe(container)
 
-  const ready = loadRoom(cfg).then((room) => {
+  function applyPose(frac) {
+    const { start, end, lookStart, lookEnd } = path
+    pos.set(lerp(start.x, end.x, frac), lerp(start.y, end.y, frac), lerp(start.z, end.z, frac))
+    look.set(lerp(lookStart.x, lookEnd.x, frac), lerp(lookStart.y, lookEnd.y, frac), lerp(lookStart.z, lookEnd.z, frac))
+  }
+
+  const ready = loadRoom(cfg, variant).then((room) => {
     if (disposed) return disposeObject(room.root)
     kind = room.kind
-    path = cfg.camera[room.kind]
+    const fixed = variant === 1 ? null : cfg.variants?.[variant]?.camera?.[room.kind]
+    path = fixed
+      ? { start: fixed.pos, end: fixed.pos, lookStart: fixed.look, lookEnd: fixed.look }
+      : cfg.camera[room.kind]
+    if (variant !== 1) f = Math.min(1, Math.max(0, stopFraction ?? cfg.stopFraction))
     scene.add(room.root)
     if (room.kind === 'model') {
       // il modello vero puo' non avere luci: aggiungo un'illuminazione calda di base
@@ -66,8 +79,10 @@ export function createAulaScene(container, { reduceMotion = false } = {}) {
       sun.position.set(6, 12, 8)
       scene.add(sun)
     }
-    camera.position.set(path.start.x, path.start.y, path.start.z)
-    camera.lookAt(path.lookStart.x, path.lookStart.y, path.lookStart.z)
+    applyPose(f)
+    basePose = { pos: pos.clone(), look: look.clone() }
+    camera.position.copy(pos)
+    camera.lookAt(look)
     renderer.render(scene, camera)
   })
 
@@ -75,9 +90,7 @@ export function createAulaScene(container, { reduceMotion = false } = {}) {
     if (disposed || !path) return
     const target = easeInOutSine(Math.min(1, Math.max(0, u))) * Math.min(1, Math.max(0, stop))
     f += (target - f) * (1 - Math.exp(-2.2 * Math.min(dt, 0.1)))
-    const { start, end, lookStart, lookEnd } = path
-    pos.set(lerp(start.x, end.x, f), lerp(start.y, end.y, f), lerp(start.z, end.z, f))
-    look.set(lerp(lookStart.x, lookEnd.x, f), lerp(lookStart.y, lookEnd.y, f), lerp(lookStart.z, lookEnd.z, f))
+    applyPose(f)
     if (!reduceMotion) {
       const a = cfg.sway.amount
       const s = time * cfg.sway.speed
@@ -99,5 +112,17 @@ export function createAulaScene(container, { reduceMotion = false } = {}) {
     renderer.domElement.remove()
   }
 
-  return { ready, update, dispose, get kind() { return kind } }
+  return {
+    ready,
+    update,
+    dispose,
+    scene,
+    camera,
+    get kind() {
+      return kind
+    },
+    get basePose() {
+      return basePose
+    },
+  }
 }

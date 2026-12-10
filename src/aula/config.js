@@ -37,6 +37,18 @@ export const aulaConfig = {
     },
   },
 
+  // Varianti della stanza. La 1 e' quella sopra; la 2 (stadio 2) ha un modello suo.
+  //  modelUrl / modelTransform: come sopra, per /models/aula2.glb (se manca si usa il segnaposto)
+  //  camera.<placeholder|model>: posa FISSA della camera { pos:{x,y,z}, look:{x,y,z} } in questa stanza;
+  //  null = stessa posa del punto di arresto dello stadio 1 (percorso della stanza 1 alla frazione stopFraction)
+  variants: {
+    2: {
+      modelUrl: '/models/aula2.glb',
+      modelTransform: { scale: 1, x: 0, y: 0, z: 0, rotY: 0 },
+      camera: { placeholder: null, model: null },
+    },
+  },
+
   // Trasformazione applicata al modello .glb caricato (scala, posizione, rotazione Y in radianti)
   modelTransform: { scale: 1, x: 0, y: 0, z: 0, rotY: 0 },
 }

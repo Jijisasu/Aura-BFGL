@@ -1,0 +1,46 @@
+// Stadio 2 (cilindro rotante): didascalie e parametri di default. Modifica qui testi e valori.
+
+// Una didascalia per scomparto (0, 1, 2): compare sotto il cilindro quando lo scomparto e' fermo davanti alla camera.
+export const captions = [
+  'Lorem ipsum dolor sit amet, consectetur adipiscing elit. Sed do eiusmod tempor incididunt ut labore.',
+  'Ut enim ad minim veniam, quis nostrud exercitation ullamco laboris nisi ut aliquip ex ea commodo.',
+  'Duis aute irure dolor in reprehenderit in voluptate velit esse cillum dolore eu fugiat nulla pariatur.',
+]
+
+export const tuning = {
+  // secondi tra "nebbia fitta" (fine stadio 1) e il cambio di stanza
+  handoffDelay: 2,
+  // transizione: attesa dopo il caricamento, poi la nebbia si dirada da sola in fogSeconds
+  fogDelay: 0.6,
+  fogSeconds: 4,
+
+  // fisica (velocita' angolare in rad/s)
+  friction: 1.2, // attrito: omega *= exp(-friction * dt)
+  swipeGain: 3.2, // rad/s aggiunti per ogni px/ms di velocita' dello swipe
+  dragGain: 0.006, // rad per pixel trascinato (il cilindro segue il dito)
+  snapStrength: 8, // richiamo magnetico verso lo scomparto piu' vicino (solo fase A)
+  snapDamp: 5, // smorzamento extra durante il richiamo
+  snapBelow: 0.9, // sotto questa velocita' (rad/s) il richiamo si attiva
+  keyKick: 2.2, // debug: rad/s aggiunti da ogni pressione di freccia
+
+  // fase A: uno scomparto e' "visto" se e' di fronte (+-facingDeg), il cilindro e' lento e resta cosi' per dwell secondi
+  facingDeg: 20,
+  settleSpeed: 0.35,
+  dwell: 1,
+  phaseBDelay: 2, // pausa tra l'ultimo scomparto visto e l'inizio della fase B
+  captionFade: 0.8,
+
+  // fase B: il buio sale mentre |omega| > speedThreshold, scende piano altrimenti (al secondo)
+  speedThreshold: 7,
+  darkRise: 0.3,
+  darkFall: 0.12,
+
+  // cilindro segnaposto (metri) e posizione davanti alla camera
+  drum: { distance: 4.6, radius: 1.1, height: 2.2, lift: 0.15 },
+  // modello opzionale: se esiste sostituisce il cilindro segnaposto (compartimenti a 0/120/240 gradi,
+  // il numero 0 rivolto verso +Z del modello; asse verticale Y; centrato nell'origine)
+  cilindro: {
+    url: '/models/cilindro.glb',
+    transform: { scale: 1, x: 0, y: 0, z: 0, rotY: 0 },
+  },
+}

@@ -13,7 +13,12 @@ const started = ref(false)
 const starting = ref(false)
 const error = ref('')
 const hint = ref('Soffia per andare avanti')
-const phase = ref('stadio1') // stadio1 | fine-stadio1
+// stadio1 | fine-stadio1 | stadio2-attesa | stadio2 | fine-stadio2
+const phase = ref('stadio1')
+const seen = ref(0) // stadio 2: scomparti visti 0..3
+const speed = ref(0) // stadio 2, fase B: velocita' 0..1
+const waiting = computed(() => ['fine-stadio1', 'stadio2-attesa', 'fine-stadio2'].includes(phase.value))
+const inStage2 = computed(() => phase.value.includes('stadio2'))
 const progress = ref(0) // avanzamento 0..1 inviato dal display
 let fake = false // debug: senza microfono
 const fakeLevel = ref(0)
@@ -56,7 +61,7 @@ async function onStart() {
   error.value = ''
   try {
     mic = await startMic()
-    if (phase.value === 'fine-stadio1') return stopAll()
+    if (phase.value !== 'stadio1') return stopAll()
     started.value = true
     startSending()
   } catch (e) {
@@ -85,15 +90,79 @@ net.on('progress', (m) => {
   const v = Number(m.value)
   if (Number.isFinite(v)) progress.value = Math.min(1, Math.max(0, v))
 })
+net.on('seen', (m) => {
+  const v = Number(m.count)
+  if (Number.isFinite(v)) seen.value = Math.min(3, Math.max(0, Math.round(v)))
+})
+net.on('speed', (m) => {
+  const v = Number(m.value)
+  if (Number.isFinite(v)) speed.value = Math.min(1, Math.max(0, v))
+})
 net.on('phase', (m) => {
   phase.value = m.phase
-  if (m.phase === 'fine-stadio1') stopAll()
+  if (m.phase === 'fine-stadio1' || m.phase.includes('stadio2')) stopAll()
   else if (m.phase === 'stadio1' && started.value && !timer) {
     // lo stadio e' ripartito: il microfono vero chiede un nuovo tocco, quello finto riparte da solo
     if (fake) startSending()
     else started.value = false
   }
 })
+
+// --- Stadio 2: area di swipe ---
+// Durante il trascinamento invio {t:'drag', dx} (max ~30/s); al rilascio {t:'swipe', v}, v in px/ms (segno = direzione).
+const DRAG_MS = 33
+let ptrId = null
+let samples = [] // ultimi punti {x, t} per la velocita' al rilascio
+let lastX = 0
+let pendingDx = 0
+let dragSentAt = 0
+const touching = ref(false)
+
+function flushDrag() {
+  if (pendingDx !== 0) {
+    net.send({ t: 'drag', dx: Math.round(pendingDx * 10) / 10 })
+    pendingDx = 0
+  }
+  dragSentAt = performance.now()
+}
+
+function onDown(e) {
+  if (ptrId !== null) return
+  ptrId = e.pointerId
+  e.currentTarget.setPointerCapture?.(e.pointerId)
+  touching.value = true
+  lastX = e.clientX
+  pendingDx = 0
+  samples = [{ x: e.clientX, t: e.timeStamp }]
+  dragSentAt = performance.now()
+}
+
+function onMove(e) {
+  if (e.pointerId !== ptrId) return
+  pendingDx += e.clientX - lastX
+  lastX = e.clientX
+  samples.push({ x: e.clientX, t: e.timeStamp })
+  while (samples.length > 2 && e.timeStamp - samples[0].t > 100) samples.shift()
+  if (performance.now() - dragSentAt >= DRAG_MS) flushDrag()
+}
+
+function onUp(e) {
+  if (e.pointerId !== ptrId) return
+  ptrId = null
+  touching.value = false
+  flushDrag()
+  const a = samples[0]
+  const b = samples[samples.length - 1]
+  const dt = a && b ? b.t - a.t : 0
+  // se il dito si e' fermato prima di sollevarsi (ultimo campione vecchio) la velocita' e' ~0
+  const stale = b ? e.timeStamp - b.t > 80 : true
+  const v = dt > 0 && !stale ? (b.x - a.x) / dt : 0
+  net.send({ t: 'swipe', v: Math.round(v * 1000) / 1000 })
+  samples = []
+}
+
+// Debug: swipe con i pulsanti (per provare con il mouse)
+const testSwipe = (v) => net.send({ t: 'swipe', v })
 
 onBeforeUnmount(() => {
   stopAll()
@@ -102,15 +171,38 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <main class="phone">
+  <main class="phone" :class="{ s2: inStage2 && !waiting }">
     <div class="status" :class="{ ok: conn.ok }">
       <span class="dot"></span>{{ conn.text }}
     </div>
 
     <div v-if="phase === 'stadio1'" class="progress" aria-hidden="true"><i :style="{ width: progress * 100 + '%' }"></i></div>
 
-    <template v-if="phase === 'fine-stadio1'">
+    <template v-if="waiting">
       <p class="big">{{ hint }}</p>
+    </template>
+
+    <template v-else-if="inStage2">
+      <p class="big">{{ hint }}</p>
+      <div class="dots" aria-label="Scomparti visti">
+        <i v-for="n in 3" :key="n" :class="{ on: seen >= n }"></i>
+      </div>
+      <div v-if="seen === 3" class="speed" aria-hidden="true"><i :style="{ width: speed * 100 + '%' }"></i></div>
+      <div
+        class="pad"
+        :class="{ touching }"
+        @pointerdown.prevent="onDown"
+        @pointermove.prevent="onMove"
+        @pointerup.prevent="onUp"
+        @pointercancel.prevent="onUp"
+        @contextmenu.prevent
+      >
+        <span class="arrows" aria-hidden="true">‹ &nbsp; › </span>
+      </div>
+      <div v-if="debug" class="swipes">
+        <button type="button" @click="testSwipe(-2)">◀ swipe</button>
+        <button type="button" @click="testSwipe(2)">swipe ▶</button>
+      </div>
     </template>
 
     <template v-else-if="!started">
@@ -127,7 +219,7 @@ onBeforeUnmount(() => {
       <div class="meter" aria-hidden="true"><i :style="{ width: shownLevel * 100 + '%' }"></i></div>
     </template>
 
-    <label v-if="debug" class="slider">
+    <label v-if="debug && !inStage2" class="slider">
       livello finto: {{ fakeLevel.toFixed(2) }}
       <input v-model.number="fakeLevel" type="range" min="0" max="1" step="0.01" />
     </label>
@@ -220,6 +312,69 @@ onBeforeUnmount(() => {
   display: block;
   height: 100%;
   background: #3d4752;
+}
+.phone.s2 {
+  justify-content: flex-start;
+  gap: 14px;
+  padding-top: calc(env(safe-area-inset-top) + 40px);
+  touch-action: none;
+  overscroll-behavior: none;
+}
+.dots {
+  display: flex;
+  gap: 14px;
+}
+.dots i {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: rgba(61, 71, 82, 0.15);
+  transition: background 0.3s, transform 0.3s;
+}
+.dots i.on {
+  background: #4a7a5c;
+  transform: scale(1.15);
+}
+.speed {
+  width: min(80vw, 340px);
+  height: 14px;
+  overflow: hidden;
+  background: rgba(61, 71, 82, 0.15);
+  border-radius: 7px;
+}
+.speed i {
+  display: block;
+  height: 100%;
+  background: linear-gradient(90deg, #4a7a5c, #c9822e, #a0402e);
+}
+.pad {
+  flex: 1;
+  align-self: stretch;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 0;
+  touch-action: none;
+  background: rgba(61, 71, 82, 0.1);
+  border: 2px dashed rgba(61, 71, 82, 0.3);
+  border-radius: 28px;
+  font-size: 72px;
+  color: rgba(61, 71, 82, 0.4);
+  transition: background 0.15s;
+}
+.pad.touching {
+  background: rgba(61, 71, 82, 0.2);
+}
+.swipes {
+  display: flex;
+  gap: 12px;
+}
+.swipes button {
+  padding: 10px 18px;
+  font-size: 15px;
+  border-radius: 999px;
+  border: 1px solid rgba(61, 71, 82, 0.35);
+  background: rgba(255, 255, 255, 0.7);
 }
 .fake {
   font-size: 14px;
