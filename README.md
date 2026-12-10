@@ -23,10 +23,10 @@ Quando lo stadio 1 finisce e la nebbia e' fitta da circa 2 secondi (`handoffDela
 
 1. **Transizione**: sotto la nebbia si carica la **seconda aula** (`/models/aula2.glb`, altrimenti lo stesso segnaposto). La camera sta ferma sul punto di arresto dello stadio 1 (o su una posa propria, vedi `variants` in `src/aula/config.js`). Dopo ~0,6 s la nebbia si dirada da sola in ~4 s (`fogSeconds`, nessun soffio), poi il suo strato viene eliminato e **non ricompare piu'**. Il microfono del telefono resta spento. Il telefono mostra "Guarda lo schermo" (`phase: stadio2-attesa`).
 2. **Il cilindro**: un tamburo con asse verticale, centrato davanti alla camera, diviso in 3 scomparti da 120 gradi (pareti esterne in vetro trasparente, divisori opachi). Segnaposto: sfera, cubo e torus knot colorati che girano su se' stessi (`src/aula/drum.js`).
-3. **Fisica**: velocita' angolare con attrito esponenziale (`friction`). Ogni swipe del telefono aggiunge velocita' proporzionale a quella dello swipe (`swipeGain`); durante il trascinamento il cilindro segue il dito (`dragGain`). In fase A, a bassa velocita', un richiamo magnetico lo porta sullo scomparto piu' vicino.
+3. **Fisica**: velocita' angolare con attrito esponenziale (`friction`). Ogni swipe del telefono aggiunge velocita' proporzionale a quella dello swipe (`swipeGain`). In fase A il cilindro segue il dito mentre trascina (`dragGain`, attrito alto) e a bassa velocita' un richiamo magnetico lo porta sullo scomparto piu' vicino. In fase B il dito **aggiunge** velocita': ogni `drag` ricava una velocita' angolare istantanea (rad / tempo dall'ultimo drag, tetto `dragMaxRate`) e la velocita' del cilindro la insegue (`dragFollow`) senza mai essere frenata da un dito piu' lento nella stessa direzione; niente attrito extra.
 4. **Fase A "scopri"**: uno scomparto e' "visto" se e' di fronte alla camera (+-20 gradi) e il cilindro e' lento, di fila per 1 s. A cilindro fermo la sua **didascalia** compare sotto (stesso stile dei paragrafi dello stadio 1) e sfuma quando si rigira. Il telefono mostra "Swipa per girare il cilindro" e 3 pallini che si accendono. Visti tutti e 3 (e dopo `phaseBDelay`, 2 s) si passa alla fase B.
-5. **Fase B "piu' veloce"**: niente richiamo, niente didascalie. Il "buio" (0..1) sale finche' la velocita' supera `speedThreshold` (alta: servono swipe ripetuti) e scende piano altrimenti; uno strato nero ha opacita' = buio. Il telefono mostra "Più veloce!" e una barra della velocita'.
-6. **Fine**: a buio 1 lo schermo resta nero e il disegno si ferma. Il telefono riceve `phase: fine-stadio2`, il testo "Fine" e una vibrazione. Dopo non succede altro.
+5. **Fase B "piu' veloce"**: niente richiamo, niente didascalie. La **notte** (0..1) sale finche' la velocita' supera `speedThreshold` (4 rad/s; `nightRise` 0,25/s, circa 4-6 s di swipe veloce continuo) e scende piano altrimenti (`nightFall`). Non c'e' un velo nero: scendono le luci (intensita' verso `nightLights`, 6%), ambiente e luci virano al blu, sfondo e nebbia 3D al blu notte, l'esposizione cala, con una vignettatura leggera. Rallentando le luci tornano in proporzione. Il telefono mostra "Più veloce!" e una barra della velocita'.
+6. **Fine: la terza stanza**: a notte 1 resta circa 1 s di buio quasi totale (`holdSeconds`, l'ultima parte sfuma a nero pieno); in quel momento si carica la **terza stanza** (`/models/aula3.glb`, altrimenti l'aula segnaposto senza cilindro), si eliminano la seconda aula e il cilindro (risorse liberate) e dal nero la nuova stanza appare in 2,5 s (`revealSeconds`). E' di notte: luce di luna fredda e debole dal lato delle finestre (`tuning.moon`), ambiente quasi spento, sfondo blu notte. La camera resta ferma (solo il lieve dondolio). Dopo non succede altro. Il telefono riceve `phase: stadio3`, il testo "Guarda lo schermo" e una vibrazione; l'area di swipe sparisce e il QR non ricompare piu'.
 
 Sul telefono (`PhoneView.vue`), in fase `stadio2` c'e' un'area grande per lo swipe (pointer events, `touch-action: none`): durante il movimento invia `drag` (max ~30/s) e al rilascio `swipe`. Se il telefono si riconnette, il display rinvia fase, testo e numero di scomparti visti.
 
@@ -35,6 +35,7 @@ Sul telefono (`PhoneView.vue`), in fase `stadio2` c'e' un'area grande per lo swi
 - **Didascalie e parametri**: `src/content/stadio2.js`: `captions` (3 testi, uno per scomparto) e `tuning` (attrito, guadagni, soglie, tempi, dimensioni e posizione del cilindro).
 - **Modelli 3D opzionali** (stessa validazione del .glb dell'aula; se mancano o non sono validi si usa il segnaposto):
   - `public/models/aula2.glb`: seconda aula (trasformazione e posa camera in `variants[2]` di `src/aula/config.js`).
+  - `public/models/aula3.glb`: terza stanza (finale, di notte). Se manca si usa l'aula segnaposto senza cilindro. Posa camera e trasformazione in `variants[3]` di `src/aula/config.js` (di default la stessa della seconda). Le luci della stanza 3 sono aggiunte dal codice (luna), quindi il modello puo' non averne.
   - `public/models/cilindro.glb`: sostituisce il cilindro segnaposto (e il suo contenuto). Convenzioni: asse Y, centrato nell'origine, scomparto 0 rivolto verso +Z, gli altri a 120 e 240 gradi; scala/posizione in `tuning.cilindro.transform`. Dimensioni e distanza dalla camera: `tuning.drum` (usate per il segnaposto e per la distanza).
 
 ## Come funziona l'abbinamento
@@ -58,7 +59,7 @@ JSON `{ "t": "tipo", ... }`. Il server inoltra al ruolo opposto qualunque messag
 | `vibrate` | display -> telefono | `{pattern}` per `navigator.vibrate` |
 | `phase` | display -> telefono | `{phase}`: `stadio1` (si soffia) o `fine-stadio1` (il telefono ferma il microfono) |
 | `progress` | display -> telefono | `{value}` 0..1, circa 5 volte al secondo quando cambia |
-| `phase` (stadio 2) | display -> telefono | `stadio2-attesa` (transizione), `stadio2` (si fa girare il cilindro), `fine-stadio2` |
+| `phase` (stadio 2, 3) | display -> telefono | `stadio2-attesa` (transizione), `stadio2` (si fa girare il cilindro), `stadio3` (terza stanza, notte: fine) |
 | `drag` | telefono -> display | `{dx}` pixel trascinati dall'ultimo invio (+ = destra), max ~30/s: il cilindro segue il dito |
 | `swipe` | telefono -> display | `{v}` velocita' orizzontale in px/ms al rilascio (segno = direzione): aggiunge velocita' angolare |
 | `seen` | display -> telefono | `{count}` 0..3 scomparti visti (pallini sul telefono) |
@@ -83,12 +84,16 @@ In alternativa `npm run dev` (solo Vite, http://localhost:5173) con `wrangler de
 
 Per provare il microfono vero da telefono serve HTTPS (es. dopo il deploy, o un tunnel).
 
+## Telefono finto da terminale
+
+`scripts/telefono-finto.mjs` simula il telefono senza telefono vero (Node 24, WebSocket globale): `node scripts/telefono-finto.mjs localhost:8787 CODICE` (oppure `wss://mio-worker.workers.dev CODICE`). Stadio 1: soffia (`mic` 0,8, 20/s). Stadio 2 fase A: uno swipe lento ogni 4 s finche' i 3 scomparti sono visti. Fase B: dito frenetico (colpi di 250 ms con `drag` dx=35 a 30/s, rilascio `swipe` v 2,5, pausa 80 ms). Stampa i messaggi con il tempo, esce con 0 alla fase `stadio3`, con 1 dopo 180 s.
+
 ## Parametro `?debug`
 
 - Display: pannello Tweakpane con soglia, forza, **durata totale del soffio (s)**, velocita' di richiusura della nebbia, **punto di arresto** della camera, densita'/opacita' nebbia, lettura di **progresso** e livello in ingresso, e i pulsanti **Tieni premuto per soffiare** (soffio simulato a piena forza finche' e' premuto), **Salta alla fine**, **Ricomincia stadio** (progresso a 0, nebbia chiusa, fase `stadio1`) e la cartella **Telefono finto**.
 - `?debug&scena=aula`: salta l'abbinamento (niente QR): si parte subito e si soffia col pulsante di debug.
 - Display, cartella **Stadio 2** (nel pannello dello stadio 1): pulsante **Vai al secondo stadio** (salta alla transizione con la nebbia fitta). `?debug&stadio=2` parte direttamente dallo stadio 2.
-- Display nello stadio 2: cartella **Stadio 2** con attrito, guadagno swipe, soglia velocita', velocita' di scurimento/schiarimento, letture di velocita'/buio/visti e il pulsante **Salta alla fase B**. Le frecce **sinistra/destra** simulano gli swipe (ogni pressione aggiunge velocita', tenendole premute si ripete).
+- Display nello stadio 2: cartella **Stadio 2** con attrito, guadagno swipe, soglia velocita', velocita' di scurimento/schiarimento, **salita/discesa notte**, letture di velocita'/**Notte**/visti e i pulsanti **Salta alla fase B** e **Salta alla notte** (porta la notte a 1 e fa il cambio di stanza). `?debug&stadio=3` parte direttamente dalla terza stanza, di notte. Le frecce **sinistra/destra** simulano gli swipe (ogni pressione aggiunge velocita', tenendole premute si ripete).
 - Telefono: slider "livello finto" e pulsante "Avvia senza microfono"; nello stadio 2 i pulsanti **◀ swipe / swipe ▶** per provare col mouse.
 
 ## Aggiungere un nuovo sensore
@@ -102,7 +107,7 @@ Per provare il microfono vero da telefono serve HTTPS (es. dopo il deploy, o un 
 
 - `src/App.vue`: routing (`/`, `/c`, `/c/CODICE`).
 - `src/components/DisplayView.vue`: stanza, connessione e macchina a stati degli stadi (1 -> 2).
-- `src/components/Stadio2.vue`: stadio 2 sul display (seconda aula, nebbia che si dirada, cilindro, fisica, fasi A/B, didascalie, buio finale). `PairCard.vue`: QR e codice.
+- `src/components/Stadio2.vue`: stadio 2 sul display (seconda aula, nebbia che si dirada, cilindro, fisica, fasi A/B, didascalie, notte e terza stanza). `PairCard.vue`: QR e codice.
 - `src/aula/drum.js`: cilindro segnaposto. `src/content/stadio2.js`: didascalie e parametri dello stadio 2.
 - `src/components/Stadio1.vue`: tutto lo stadio 1 sul display (aula, nebbia, progresso, testi, QR, pannello debug, messaggi al telefono).
 - `src/components/PhoneView.vue`, `PhoneCode.vue`: controller e inserimento codice.

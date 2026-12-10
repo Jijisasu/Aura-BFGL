@@ -30,10 +30,20 @@ export const tuning = {
   phaseBDelay: 2, // pausa tra l'ultimo scomparto visto e l'inizio della fase B
   captionFade: 0.8,
 
-  // fase B: il buio sale mentre |omega| > speedThreshold, scende piano altrimenti (al secondo)
-  speedThreshold: 7,
-  darkRise: 0.3,
-  darkFall: 0.12,
+  // fase B: la notte (0..1) sale mentre |omega| > speedThreshold, scende piano altrimenti (al secondo)
+  speedThreshold: 4,
+  nightRise: 0.25, // ~4 s di swipe veloce continuo per arrivare alla notte piena
+  nightFall: 0.06,
+  dragFollow: 0.5, // fase B: quanto omega segue la velocita' del dito a ogni messaggio drag (0..1)
+  dragMaxRate: 30, // fase B: tetto della velocita' dedotta dal dito (rad/s)
+
+  // notte: a night=1 le luci scendono a nightLights (frazione), l'esposizione a nightExposure
+  nightLights: 0.06,
+  nightExposure: 0.5,
+  holdSeconds: 1.2, // buio quasi totale prima del cambio di stanza (l'ultima parte sfuma a nero pieno)
+  revealSeconds: 2.5, // dal nero alla terza stanza
+  // stanza 3 (luce di luna): colore, intensita' della luce direzionale e dell'ambiente, sfondo
+  moon: { color: 0xa9c4ff, intensity: 1.5, ambient: 0.35, ambientSky: 0x2b3d70, ambientGround: 0x0b1020, roomLights: 0.04, background: 0x060a14 },
 
   // cilindro segnaposto (metri) e posizione davanti alla camera
   drum: { distance: 4.6, radius: 1.1, height: 2.2, lift: 0.15 },

@@ -13,11 +13,11 @@ const started = ref(false)
 const starting = ref(false)
 const error = ref('')
 const hint = ref('Soffia per andare avanti')
-// stadio1 | fine-stadio1 | stadio2-attesa | stadio2 | fine-stadio2
+// stadio1 | fine-stadio1 | stadio2-attesa | stadio2 | stadio3
 const phase = ref('stadio1')
 const seen = ref(0) // stadio 2: scomparti visti 0..3
 const speed = ref(0) // stadio 2, fase B: velocita' 0..1
-const waiting = computed(() => ['fine-stadio1', 'stadio2-attesa', 'fine-stadio2'].includes(phase.value))
+const waiting = computed(() => ['fine-stadio1', 'stadio2-attesa', 'stadio3'].includes(phase.value))
 const inStage2 = computed(() => phase.value.includes('stadio2'))
 const progress = ref(0) // avanzamento 0..1 inviato dal display
 let fake = false // debug: senza microfono
@@ -100,7 +100,7 @@ net.on('speed', (m) => {
 })
 net.on('phase', (m) => {
   phase.value = m.phase
-  if (m.phase === 'fine-stadio1' || m.phase.includes('stadio2')) stopAll()
+  if (m.phase === 'fine-stadio1' || m.phase === 'stadio3' || m.phase.includes('stadio2')) stopAll()
   else if (m.phase === 'stadio1' && started.value && !timer) {
     // lo stadio e' ripartito: il microfono vero chiede un nuovo tocco, quello finto riparte da solo
     if (fake) startSending()

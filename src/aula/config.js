@@ -37,13 +37,20 @@ export const aulaConfig = {
     },
   },
 
-  // Varianti della stanza. La 1 e' quella sopra; la 2 (stadio 2) ha un modello suo.
+  // Varianti della stanza. La 1 e' quella sopra; la 2 (stadio 2) e la 3 (finale notturno) hanno un modello loro.
   //  modelUrl / modelTransform: come sopra, per /models/aula2.glb (se manca si usa il segnaposto)
   //  camera.<placeholder|model>: posa FISSA della camera { pos:{x,y,z}, look:{x,y,z} } in questa stanza;
   //  null = stessa posa del punto di arresto dello stadio 1 (percorso della stanza 1 alla frazione stopFraction)
   variants: {
     2: {
       modelUrl: '/models/aula2.glb',
+      modelTransform: { scale: 1, x: 0, y: 0, z: 0, rotY: 0 },
+      camera: { placeholder: null, model: null },
+    },
+    // terza stanza (finale, di notte): /models/aula3.glb, altrimenti l'aula segnaposto senza cilindro.
+    // Stessa posa della 2 per default (null = punto di arresto dello stadio 1)
+    3: {
+      modelUrl: '/models/aula3.glb',
       modelTransform: { scale: 1, x: 0, y: 0, z: 0, rotY: 0 },
       camera: { placeholder: null, model: null },
     },

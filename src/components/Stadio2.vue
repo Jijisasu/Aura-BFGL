@@ -5,14 +5,17 @@ import PairCard from './PairCard.vue'
 import { createAulaScene } from '../aula/scene.js'
 import { loadGlb } from '../aula/loadRoom.js'
 import { createDrum, STEP } from '../aula/drum.js'
+import { disposeObject } from '../aula/scene.js'
 import { createFogLayer } from '../fogLayer.js'
 import { captions, tuning } from '../content/stadio2.js'
 
 // Stadio 2 (display): seconda aula (stessa camera dello stadio 1), nebbia che si dirada da sola, poi un cilindro
 // con 3 scomparti che si fa girare con gli swipe dal telefono.
 //   Fase A "scopri": ogni scomparto va tenuto fermo davanti alla camera per ~1 s. Visti tutti e 3 -> fase B.
-//   Fase B "piu' veloce": girando veloce a lungo lo schermo si scurisce; a buio pieno lo stadio finisce.
-const props = defineProps({ net: Object, code: String, stopAt: Number })
+//   Fase B "piu' veloce": girando veloce a lungo scende la notte (le luci della stanza si spengono, tutto vira al blu);
+//   a notte piena: un secondo di buio, poi la stanza e il cilindro vengono sostituiti dalla terza stanza, di notte.
+// ?debug&stadio=3 parte direttamente dalla terza stanza.
+const props = defineProps({ net: Object, code: String, stopAt: Number, direct3: Boolean })
 
 const query = new URLSearchParams(location.search)
 const debug = query.has('debug')
@@ -24,6 +27,7 @@ const fogEl = ref(null)
 const veil = ref(null)
 const capEl = ref(null)
 const blackEl = ref(null)
+const vignetteEl = ref(null)
 const paneHost = ref(null)
 const captionText = ref('')
 const peer = props.net.peer
@@ -33,18 +37,27 @@ watch(peer, (v) => v && (everPaired.value = true), { immediate: true })
 // parametri modificabili dal pannello debug (copia dei valori di default)
 const p = { ...tuning }
 const fogParams = { force: 1, count: 320, opacity: 0.35, returnSpeed: 0.4 }
-const readout = { omega: 0, darkness: 0, seen: 0 }
+const readout = { omega: 0, night: 0, seen: 0 }
 
 // stato
 let theta = 0 // angolo del cilindro (rad)
 let omega = 0 // velocita' angolare (rad/s)
 let snapping = false
 let lastDragAt = -1e9
+let prevDragAt = -1e9
 let phase = 'A' // 'A' | 'B'
 let active = false // transizione finita: si puo' girare
-let ended = false
-const finita = ref(false) // a schermo nero il QR non deve piu' ricomparire
-let darkness = 0
+// 'play' = si gira; 'hold' = notte piena, buio prima del cambio; 'night3' = terza stanza (fine)
+let mode = props.direct3 ? 'night3' : 'play'
+const finita = ref(!!props.direct3) // dalla notte in poi il QR non deve piu' ricomparire
+let night = 0
+let holdT = 0
+let revealT = -1 // >= 0: dissolvenza dal nero alla terza stanza
+let swapPromise = null
+let roomPromise = null // terza stanza, caricata appena inizia la pausa di buio
+let lightReg = [] // luci con i valori originali, per la notte reversibile
+let bgOrig = null
+let fogOrig = null
 const seen = [false, false, false]
 let seenCount = 0
 let dwellIdx = -1
@@ -52,6 +65,7 @@ let dwellT = 0
 let phaseBT = -1 // conto alla rovescia verso la fase B
 let capIdx = -1
 let capOp = 0
+let lastNightKey = ''
 let lastBlack = -1
 
 let ready = false // stanza e cilindro pronti
@@ -77,9 +91,9 @@ const clamp = (x, a, b) => Math.min(b, Math.max(a, x))
 // --- Messaggi al telefono ---
 function sendState() {
   const net = props.net
-  if (ended) {
-    net.send({ t: 'phase', phase: 'fine-stadio2' })
-    net.send({ t: 'hint', text: 'Fine' })
+  if (mode === 'night3') {
+    net.send({ t: 'phase', phase: 'stadio3' })
+    net.send({ t: 'hint', text: 'Guarda lo schermo' })
   } else if (!active) {
     net.send({ t: 'phase', phase: 'stadio2-attesa' })
     net.send({ t: 'hint', text: 'Guarda lo schermo' })
@@ -93,7 +107,7 @@ watch(peer, (v) => v && sendState())
 
 // --- Input (telefono e tastiera di debug) ---
 function kick(dw) {
-  if (!active || ended) return
+  if (!active || mode !== 'play') return
   omega = clamp(omega + dw, -40, 40)
   snapping = false
 }
@@ -105,10 +119,23 @@ function onSwipe(m) {
 
 function onDrag(m) {
   const dx = Number(m.dx)
-  if (!active || ended || !Number.isFinite(dx)) return
-  theta += clamp(dx, -400, 400) * p.dragGain
-  lastDragAt = performance.now()
+  if (!active || mode !== 'play' || !Number.isFinite(dx)) return
+  const now = performance.now()
+  const d = clamp(dx, -400, 400) * p.dragGain // rad
+  prevDragAt = lastDragAt
+  lastDragAt = now
   snapping = false
+  if (phase === 'A') {
+    theta += d // fase A: il cilindro segue il dito
+    return
+  }
+  // fase B: il dito AGGIUNGE velocita'. Velocita' angolare istantanea = rad / secondi dall'ultimo drag;
+  // omega la insegue, ma non viene mai frenata da un dito piu' lento nella stessa direzione.
+  const gap = (now - prevDragAt) / 1000
+  const dtS = gap > 0.2 ? 0.033 : Math.max(0.025, gap)
+  const rate = clamp(d / dtS, -p.dragMaxRate, p.dragMaxRate)
+  if (rate * omega > 0 && Math.abs(omega) > Math.abs(rate)) return
+  omega += (rate - omega) * p.dragFollow
 }
 
 function onKey(e) {
@@ -125,22 +152,121 @@ function enterPhaseB() {
   sendState()
 }
 
-function finish() {
-  ended = true
+// --- Notte: le luci scendono, tutto vira al blu (reversibile: si ripristina dai valori originali) ---
+const NAVY_BG = new THREE.Color(0x05070f)
+const NIGHT_HEMI_SKY = new THREE.Color(0x1b2a55)
+const NIGHT_HEMI_GROUND = new THREE.Color(0x0a1024)
+const NIGHT_LIGHT = new THREE.Color(0x7f9bdc)
+const tmpC = new THREE.Color()
+
+function collectLights() {
+  lightReg = []
+  scene.scene.traverse((o) => {
+    if (!o.isLight) return
+    lightReg.push({ l: o, i: o.intensity, c: o.color.clone(), g: o.groundColor ? o.groundColor.clone() : null })
+  })
+  if (!bgOrig) {
+    bgOrig = scene.scene.background.clone()
+    fogOrig = scene.scene.fog ? scene.scene.fog.color.clone() : null
+  }
+}
+
+// n = 0..1 (notte), out = 0..1 (spegnimento finale durante la pausa di buio)
+function applyNight(n, out = 0) {
+  if (!scene || !bgOrig) return
+  const key = n.toFixed(4) + '|' + out.toFixed(3)
+  if (key === lastNightKey) return
+  lastNightKey = key
+  const k = (1 - n * (1 - p.nightLights)) * (1 - out)
+  for (const r of lightReg) {
+    r.l.intensity = r.i * k
+    if (r.l.isHemisphereLight) {
+      r.l.color.copy(r.c).lerp(NIGHT_HEMI_SKY, n)
+      r.l.groundColor.copy(r.g).lerp(NIGHT_HEMI_GROUND, n)
+    } else {
+      r.l.color.copy(r.c).lerp(NIGHT_LIGHT, n * 0.6)
+    }
+  }
+  scene.scene.background.copy(bgOrig).lerp(NAVY_BG, n)
+  if (scene.scene.fog && fogOrig) scene.scene.fog.color.copy(fogOrig).lerp(NAVY_BG, n)
+  scene.renderer.setClearColor(scene.scene.background, 1)
+  scene.renderer.toneMappingExposure = 1 - n * (1 - p.nightExposure)
+  if (vignetteEl.value) vignetteEl.value.style.opacity = (n * 0.55).toFixed(3)
+}
+
+// Terza stanza: luce di luna fredda dal lato delle finestre, ambiente quasi spento, sfondo blu notte
+function setupMoonRoom() {
+  const m = tuning.moon
+  scene.scene.traverse((o) => {
+    if (o.isLight) {
+      o.intensity *= m.roomLights
+      if (o.isHemisphereLight) {
+        o.color.set(m.ambientSky)
+        o.groundColor.set(m.ambientGround)
+        o.intensity = m.ambient
+      } else o.color.lerp(NIGHT_LIGHT, 0.7)
+    }
+    // lampade e finestre del segnaposto sono materiali senza luce: le spengo / le faccio diventare azzurre
+    const mats = o.material ? (Array.isArray(o.material) ? o.material : [o.material]) : []
+    for (const mt of mats) {
+      if (mt.isMeshBasicMaterial) mt.color.set(o.isInstancedMesh ? 0x5d7bb8 : 0x1a2238)
+      else if (mt.emissive && mt.emissiveIntensity > 0) mt.emissiveIntensity *= 0.2
+    }
+  })
+  const moon = new THREE.DirectionalLight(m.color, m.intensity)
+  moon.position.set(14, 9, 4) // da destra, attraverso le finestre
+  moon.target.position.set(0, 1, 0)
+  scene.scene.add(moon, moon.target)
+  const sky = new THREE.Color(m.background)
+  scene.scene.background = sky.clone()
+  if (scene.scene.fog) scene.scene.fog.color.copy(sky)
+  scene.renderer.setClearColor(sky, 1)
+  scene.renderer.toneMappingExposure = 1
+  if (vignetteEl.value) vignetteEl.value.style.opacity = '0.35'
+  lightReg = []
+  bgOrig = null
+}
+
+function removeDrum() {
+  const holder = drumGroup?.parent
+  if (holder) {
+    holder.parent?.remove(holder)
+    disposeObject(holder)
+  }
+  drumGroup = null
+  drum = null
+}
+
+// a notte piena: carico la terza stanza durante la pausa di buio, poi scambio tutto
+async function swapToNight() {
+  const room = await roomPromise
+  if (unmounted) return disposeObject(room.root)
+  removeDrum()
+  scene.swapRoom(room, 3)
+  setupMoonRoom()
+  mode = 'night3'
   finita.value = true
-  if (blackEl.value) blackEl.value.style.opacity = '1'
   if (capEl.value) capEl.value.style.opacity = '0'
+  revealT = 0
   sendState()
   props.net.send({ t: 'vibrate', pattern: [100, 50, 100, 50, 200] })
-  // schermo nero fisso: smetto di disegnare
-  cancelAnimationFrame(raf)
-  raf = 0
-  if (aulaEl.value) aulaEl.value.style.visibility = 'hidden'
+}
+
+function startHold() {
+  if (mode !== 'play') return
+  mode = 'hold'
+  roomPromise = scene.prepareRoom(3)
+  holdT = 0
+  night = 1
+  finita.value = true
+  omega = 0
+  if (capEl.value) capEl.value.style.opacity = '0'
 }
 
 function physics(dt, now) {
-  const dragging = now - lastDragAt < 160
-  omega *= Math.exp(-(dragging ? 14 : p.friction) * dt) // mentre il dito trascina, il dito comanda
+  // fase A: mentre il dito trascina, il dito comanda (attrito alto). Fase B: attrito normale, il dito aggiunge velocita'.
+  const dragging = phase === 'A' && now - lastDragAt < 160
+  omega *= Math.exp(-(dragging ? 14 : p.friction) * dt)
   if (phase === 'A' && !dragging && Math.abs(omega) < p.snapBelow) snapping = true
   const nearest = Math.round(theta / STEP) * STEP
   if (snapping && phase === 'A') {
@@ -185,10 +311,10 @@ function logic(dt, now) {
       captionText.value = captions[idx] ?? ''
     }
   } else {
-    // fase B: il buio sale solo con velocita' alta e sostenuta
-    if (Math.abs(omega) > p.speedThreshold) darkness += p.darkRise * dt
-    else darkness -= p.darkFall * dt
-    darkness = clamp(darkness, 0, 1)
+    // fase B: la notte sale solo con velocita' alta e sostenuta (e le luci tornano se si rallenta)
+    if (Math.abs(omega) > p.speedThreshold) night += p.nightRise * dt
+    else night -= p.nightFall * dt
+    night = clamp(night, 0, 1)
     if (now - speedSentAt > 100) {
       speedSentAt = now
       const v = Math.round(clamp(Math.abs(omega) / p.speedThreshold, 0, 1) * 100) / 100
@@ -197,7 +323,7 @@ function logic(dt, now) {
         props.net.send({ t: 'speed', value: v })
       }
     }
-    if (darkness >= 1) darkness = 1
+    applyNight(night)
   }
 
   // opacita' della didascalia: solo in fase A, a cilindro fermo e di fronte
@@ -209,14 +335,37 @@ function logic(dt, now) {
     capEl.value.style.transform = reduce ? '' : `translateY(${((1 - capOp) * 10).toFixed(2)}px)`
   }
 
-  // sipario nero
-  if (blackEl.value && darkness !== lastBlack) {
-    lastBlack = darkness
-    blackEl.value.style.opacity = darkness.toFixed(3)
-  }
   readout.omega = omega
-  readout.darkness = darkness
+  readout.night = night
   readout.seen = seenCount
+}
+
+function setBlack(v) {
+  if (blackEl.value && v !== lastBlack) {
+    lastBlack = v
+    blackEl.value.style.opacity = v.toFixed(3)
+  }
+}
+
+// pausa di buio -> cambio stanza -> dissolvenza dal nero
+function endingStep(dt) {
+  if (mode === 'hold') {
+    holdT += dt
+    const fadeLen = Math.min(0.8, p.holdSeconds)
+    const into = holdT - (p.holdSeconds - fadeLen)
+    const out = smooth(holdT / p.holdSeconds)
+    applyNight(1, out)
+    setBlack(smooth(into / fadeLen))
+    if (holdT >= p.holdSeconds && !swapPromise) swapPromise = swapToNight()
+  } else if (mode === 'night3' && revealT >= 0) {
+    revealT += dt
+    const k = smooth(revealT / p.revealSeconds)
+    setBlack(1 - k)
+    if (revealT >= p.revealSeconds) {
+      revealT = -1
+      setBlack(0)
+    }
+  }
 }
 
 // Transizione: nebbia fitta -> si dirada da sola in fogSeconds, poi viene eliminata per sempre
@@ -245,18 +394,31 @@ function frame(now) {
   const dt = Math.min(0.05, (now - last) / 1000)
   last = now
 
-  if (ready && !ended) logic(dt, now)
-  if (!ended) {
+  if (ready && mode === 'play') {
+    logic(dt, now)
+    if (phase === 'B' && night >= 1) startHold()
+  }
+  if (mode !== 'night3') {
     drum?.update(dt)
     if (drumGroup) drumGroup.rotation.y = theta
-    scene?.update(dt, now / 1000, 1, props.stopAt ?? 0.5)
   }
+  if (mode === 'hold') readout.night = 1
+  endingStep(dt)
+  scene?.update(dt, now / 1000, 1, props.stopAt ?? 0.5)
   fogStep(dt, now)
-  if (!ended && darkness >= 1 && phase === 'B') finish()
 }
 
 // --- Costruzione del cilindro davanti alla camera ---
 let drumGroup = null // gruppo che ruota (angolo theta)
+
+// ?debug&stadio=3: parto direttamente dalla terza stanza (notte), con dissolvenza dal nero
+async function buildNight3() {
+  await scene.ready
+  if (unmounted) return
+  setupMoonRoom()
+  revealT = 0
+  sendState()
+}
 
 async function build() {
   await scene.ready
@@ -295,6 +457,7 @@ async function build() {
   holder.add(rim.target)
 
   scene.scene.add(holder)
+  collectLights()
   ready = true
 }
 
@@ -307,28 +470,46 @@ async function setupPane() {
   f.addBinding(p, 'friction', { label: 'Attrito', min: 0.1, max: 4, step: 0.05 })
   f.addBinding(p, 'swipeGain', { label: 'Guadagno swipe', min: 0.5, max: 10, step: 0.1 })
   f.addBinding(p, 'speedThreshold', { label: 'Soglia velocità', min: 1, max: 20, step: 0.5 })
-  f.addBinding(p, 'darkRise', { label: 'Vel. scurimento', min: 0.02, max: 2, step: 0.02 })
-  f.addBinding(p, 'darkFall', { label: 'Vel. schiarimento', min: 0, max: 1, step: 0.02 })
+  f.addBinding(p, 'nightRise', { label: 'Salita notte', min: 0.02, max: 2, step: 0.02 })
+  f.addBinding(p, 'nightFall', { label: 'Discesa notte', min: 0, max: 1, step: 0.02 })
   f.addBinding(readout, 'omega', { label: 'Velocità', readonly: true, view: 'graph', min: -20, max: 20, interval: 100 })
-  f.addBinding(readout, 'darkness', { label: 'Buio', readonly: true, min: 0, max: 1, format: (v) => v.toFixed(2) })
+  f.addBinding(readout, 'night', { label: 'Notte', readonly: true, min: 0, max: 1, format: (v) => v.toFixed(2) })
   f.addBinding(readout, 'seen', { label: 'Visti', readonly: true, min: 0, max: 3, format: (v) => String(v) })
   f.addButton({ title: 'Salta alla fase B' }).on('click', () => {
-    if (!active || ended || phase === 'B') return
+    if (!active || mode !== 'play' || phase === 'B') return
     seen.fill(true)
     seenCount = 3
     props.net.send({ t: 'seen', count: 3 })
     enterPhaseB()
+  })
+  f.addButton({ title: 'Salta alla notte' }).on('click', () => {
+    if (!active || mode !== 'play') return
+    if (phase === 'A') {
+      seen.fill(true)
+      seenCount = 3
+      props.net.send({ t: 'seen', count: 3 })
+      enterPhaseB()
+    }
+    startHold()
   })
   const ph = f.addFolder({ title: 'Telefono finto' })
   ph.addButton({ title: 'Apri telefono finto' }).on('click', () => window.open(`/c/${props.code}?debug`, '_blank'))
 }
 
 onMounted(() => {
-  scene = createAulaScene(aulaEl.value, { reduceMotion: reduce, variant: 2, stopFraction: props.stopAt })
-  fogLayer = createFogLayer(fogEl.value, fogParams)
+  scene = createAulaScene(aulaEl.value, { reduceMotion: reduce, variant: props.direct3 ? 3 : 2, stopFraction: props.stopAt })
   offs = [props.net.on('swipe', onSwipe), props.net.on('drag', onDrag)]
   if (debug) window.addEventListener('keydown', onKey)
-  build()
+  if (props.direct3) {
+    fogDone = true
+    if (veil.value) veil.value.style.display = 'none'
+    if (fogEl.value) fogEl.value.style.display = 'none'
+    setBlack(1)
+    buildNight3()
+  } else {
+    fogLayer = createFogLayer(fogEl.value, fogParams)
+    build()
+  }
   sendState()
   last = performance.now()
   raf = requestAnimationFrame(frame)
@@ -351,7 +532,7 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="stadio">
-    <!-- dal basso: aula 3D, velo, nebbia, didascalia, buio, QR, debug -->
+    <!-- dal basso: aula 3D, velo, nebbia, didascalia, vignettatura notte, nero, QR, debug -->
     <div ref="aulaEl" class="layer"></div>
     <div ref="veil" class="layer veil"></div>
     <div ref="fogEl" class="layer"></div>
@@ -362,9 +543,10 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
+    <div ref="vignetteEl" class="layer vignette"></div>
     <div ref="blackEl" class="layer black"></div>
 
-    <PairCard v-if="!peer && !skipPairing && !finita":code="code" :ever-paired="everPaired" />
+    <PairCard v-if="!peer && !skipPairing && !finita" :code="code" :ever-paired="everPaired" />
 
     <div v-if="debug" ref="paneHost" class="pane"></div>
   </div>
@@ -384,6 +566,11 @@ onBeforeUnmount(() => {
 .veil {
   background: rgb(200, 209, 219);
   opacity: 1;
+  pointer-events: none;
+}
+.vignette {
+  background: radial-gradient(ellipse at center, rgba(2, 4, 12, 0) 45%, rgba(2, 4, 12, 0.85) 100%);
+  opacity: 0;
   pointer-events: none;
 }
 .black {

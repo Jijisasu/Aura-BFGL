@@ -1,0 +1,116 @@
+// Telefono finto da riga di comando: fa da telefono per provare l'intera storia senza telefono vero.
+//   node scripts/telefono-finto.mjs <host> <CODICE>
+// <host>: es. localhost:8787 (ws), ws://localhost:8787, wss://mio-worker.workers.dev (o solo il nome host: wss).
+// Stadio 1: soffia (mic 0.8, 20/s). Stadio 2 fase A: swipe lenti singoli (v 1.2 ogni 4 s) finche' i 3 scomparti sono visti.
+// Fase B: dito frenetico: colpi di ~250 ms con drag dx=+35 a 30/s, rilascio swipe v 2.5, pausa 80 ms, e da capo.
+// Esce con 0 quando arriva la fase 'stadio3', con 1 dopo 180 s.
+// Serve Node 24 (WebSocket globale).
+
+const [hostArg, codeArg] = process.argv.slice(2)
+if (!hostArg || !codeArg) {
+  console.error('Uso: node scripts/telefono-finto.mjs <host|ws://host|wss://host> <CODICE>')
+  process.exit(2)
+}
+const code = codeArg.toUpperCase().replace(/[^A-Z0-9]/g, '')
+const base = /^wss?:\/\//.test(hostArg)
+  ? hostArg
+  : (/^(localhost|127\.|\[::1\])/.test(hostArg) ? 'ws://' : 'wss://') + hostArg
+const url = `${base.replace(/\/+$/, '')}/api/room/${code}/ws?role=phone`
+
+const t0 = Date.now()
+const log = (...a) => console.log(`[${((Date.now() - t0) / 1000).toFixed(1).padStart(6)}s]`, ...a)
+
+let phase = 'stadio1'
+let seen = 0
+let hint = ''
+let ws = null
+let lastSpeedLog = 0
+let timers = []
+
+const send = (o) => ws?.readyState === WebSocket.OPEN && ws.send(JSON.stringify(o))
+const every = (ms, fn) => timers.push(setInterval(fn, ms))
+
+function done(code, msg) {
+  log(msg)
+  timers.forEach(clearInterval)
+  try {
+    ws?.close()
+  } catch {}
+  process.exit(code)
+}
+setTimeout(() => done(1, 'TIMEOUT: 180 s senza arrivare alla fase stadio3'), 180_000)
+
+// --- Stadio 1: soffio ---
+every(50, () => {
+  if (phase === 'stadio1') send({ t: 'mic', level: 0.8 })
+})
+
+// --- Stadio 2, fase A: swipe lenti ogni 4 s finche' seen == 3 ---
+every(4000, () => {
+  if (phase === 'stadio2' && seen < 3) {
+    send({ t: 'swipe', v: 1.2 })
+    log('-> swipe lento v=1.2 (visti: ' + seen + ')')
+  }
+})
+
+// --- Fase B: dito frenetico ---
+// si riconosce dal testo "Più veloce!" (o, se perso, da 3 scomparti visti + 5 s)
+let seenAllAt = 0
+let strokeStart = 0
+let gapUntil = 0
+let strokes = 0
+every(33, () => {
+  if (phase !== 'stadio2' || seen < 3) return
+  const now = Date.now()
+  if (!seenAllAt) seenAllAt = now
+  const inB = hint.startsWith('Più veloce') || now - seenAllAt > 5000
+  if (!inB) return
+  if (now < gapUntil) return
+  if (!strokeStart) {
+    strokeStart = now
+    strokes++
+    if (strokes === 1) log('-> inizio dito frenetico (fase B)')
+  }
+  if (now - strokeStart < 250) {
+    send({ t: 'drag', dx: 35 })
+  } else {
+    send({ t: 'swipe', v: 2.5 })
+    strokeStart = 0
+    gapUntil = now + 80
+  }
+})
+
+function connect() {
+  log('connessione a', url)
+  ws = new WebSocket(url)
+  ws.onopen = () => log('connesso')
+  ws.onerror = () => log('errore di connessione')
+  ws.onclose = (ev) => {
+    log('chiuso', ev.code)
+    if (ev.code === 4000) done(1, 'sostituito da un altro telefono')
+    setTimeout(connect, 1000)
+  }
+  ws.onmessage = (ev) => {
+    let m
+    try {
+      m = JSON.parse(ev.data)
+    } catch {
+      return
+    }
+    if (m.t === 'progress') return
+    if (m.t === 'speed') {
+      if (Date.now() - lastSpeedLog > 1000) {
+        lastSpeedLog = Date.now()
+        log('<- speed', m.value)
+      }
+      return
+    }
+    log('<-', JSON.stringify(m))
+    if (m.t === 'phase') {
+      phase = m.phase
+      if (phase === 'stadio3') done(0, 'OK: raggiunta la fase stadio3')
+    } else if (m.t === 'seen') seen = Number(m.count) || 0
+    else if (m.t === 'hint') hint = String(m.text || '')
+  }
+}
+connect()

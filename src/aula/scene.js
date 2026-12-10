@@ -63,28 +63,54 @@ export function createAulaScene(container, { reduceMotion = false, variant = 1, 
     look.set(lerp(lookStart.x, lookEnd.x, frac), lerp(lookStart.y, lookEnd.y, frac), lerp(lookStart.z, lookEnd.z, frac))
   }
 
-  const ready = loadRoom(cfg, variant).then((room) => {
-    if (disposed) return disposeObject(room.root)
+  let roomRoot = null
+  let extraLights = []
+
+  function installRoom(room, v, initial) {
     kind = room.kind
-    const fixed = variant === 1 ? null : cfg.variants?.[variant]?.camera?.[room.kind]
+    const fixed = v === 1 ? null : cfg.variants?.[v]?.camera?.[room.kind]
     path = fixed
       ? { start: fixed.pos, end: fixed.pos, lookStart: fixed.look, lookEnd: fixed.look }
       : cfg.camera[room.kind]
-    if (variant !== 1) f = Math.min(1, Math.max(0, stopFraction ?? cfg.stopFraction))
+    if (initial && v !== 1) f = Math.min(1, Math.max(0, stopFraction ?? cfg.stopFraction))
+    roomRoot = room.root
     scene.add(room.root)
-    if (room.kind === 'model') {
+    // la stanza 3 (notte) riceve le sue luci dal chiamante
+    if (room.kind === 'model' && v !== 3) {
       // il modello vero puo' non avere luci: aggiungo un'illuminazione calda di base
-      scene.add(new THREE.HemisphereLight(0xfff0d8, 0x6b5440, 1.4))
+      const hemi = new THREE.HemisphereLight(0xfff0d8, 0x6b5440, 1.4)
       const sun = new THREE.DirectionalLight(0xffe6c4, 1.6)
       sun.position.set(6, 12, 8)
-      scene.add(sun)
+      extraLights = [hemi, sun]
+      scene.add(hemi, sun)
     }
     applyPose(f)
     basePose = { pos: pos.clone(), look: look.clone() }
     camera.position.copy(pos)
     camera.lookAt(look)
     renderer.render(scene, camera)
+  }
+
+  const ready = loadRoom(cfg, variant).then((room) => {
+    if (disposed) return disposeObject(room.root)
+    installRoom(room, variant, true)
   })
+
+  // Cambio stanza (stadio 2 -> 3): prepara la nuova stanza, poi la scambia di colpo e smaltisce la vecchia.
+  function prepareRoom(v) {
+    return loadRoom(cfg, v)
+  }
+  function swapRoom(room, v) {
+    if (disposed) return disposeObject(room.root)
+    if (roomRoot) {
+      scene.remove(roomRoot)
+      disposeObject(roomRoot)
+      roomRoot = null
+    }
+    for (const l of extraLights) scene.remove(l)
+    extraLights = []
+    installRoom(room, v, false)
+  }
 
   function update(dt, time, u, stop) {
     if (disposed || !path) return
@@ -114,6 +140,9 @@ export function createAulaScene(container, { reduceMotion = false, variant = 1, 
 
   return {
     ready,
+    prepareRoom,
+    swapRoom,
+    renderer,
     update,
     dispose,
     scene,
