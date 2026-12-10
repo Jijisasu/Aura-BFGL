@@ -5,7 +5,7 @@ import { buildSuora } from '../aula/suora.js'
 import { loadGlb } from '../aula/loadRoom.js'
 import { disposeObject } from '../aula/scene.js'
 import { buildSantaChiara } from '../aula/santaChiara.js'
-import { suore, suorePlaceholder, tuning, santaChiara, chiusura, popupSuore, popupTuning } from '../content/stadio3.js'
+import { suore, suorePlaceholder, tuning, santaChiara, chiusura, popupSuore, popupTuning, fraseTelefono } from '../content/stadio3.js'
 import { beamUniforms, setBeam } from '../aula/pointsReveal.js'
 import { wrapAngle } from '../orientation.js'
 import { aulaConfig } from '../aula/config.js'
@@ -279,7 +279,7 @@ function sendState() {
   const net = props.net
   if (closing) return // dalla chiusura in poi la fase la gestisce Stadio2 ('fine')
   net.send({ t: 'phase', phase: scReached ? 'santa-chiara' : 'stadio3' })
-  net.send({ t: 'hint', text: scReached ? 'Guarda lo schermo' : 'Illumina le suore e raggiungi Santa Chiara' })
+  net.send({ t: 'hint', text: scReached ? 'Guarda lo schermo' : fraseInviata ? fraseTelefono : 'Illumina le suore e raggiungi Santa Chiara' })
   net.send({ t: 'found', count: found })
 }
 const stopPeer = watch(peer, (v) => v && sendState())
@@ -296,15 +296,23 @@ function reveal(n) {
 
 // --- popup delle suore ---
 // stato per suora: st 0 = mai mostrato, 1 = si scrive, 2 = testo completo, 3 = dissolvenza, 4 = finito (non torna piu')
-const pops = nuns.map(() => ({ st: 0, chars: 0, t: 0, away: 0, op: 0 }))
-const popView = reactive(nuns.map((_, i) => ({ on: false, titolo: popupSuore[i]?.titolo || '', typed: '', rest: '' })))
+const pops = nuns.map(() => ({ st: 0, chars: 0, t: 0, away: 0, op: 0, text: '', last: false }))
+let popOrder = 0 // quante frasi sono gia' state assegnate (in ordine di scoperta)
+let fraseInviata = false
+const popView = reactive(nuns.map(() => ({ on: false, titolo: '', typed: '', rest: '' })))
 const popEls = []
 function startPopup(i) {
-  if (i < 0 || !popupSuore[i] || pops[i].st !== 0) return
+  if (i < 0 || pops[i].st !== 0) return
+  const frase = popupSuore[popOrder]
+  if (!frase) return
+  popOrder++
+  pops[i].text = frase.testo
+  pops[i].last = popOrder === popupSuore.length
   pops[i].st = 1
   popView[i].on = true
+  popView[i].titolo = frase.titolo || ''
   popView[i].typed = ''
-  popView[i].rest = popupSuore[i].testo
+  popView[i].rest = frase.testo
 }
 const popV = new THREE.Vector3()
 function popupStep(dt) {
@@ -315,13 +323,17 @@ function popupStep(dt) {
     const ps = pops[i]
     const el = popEls[i]
     if (ps.st === 0 || ps.st === 4) return
-    const text = popupSuore[i].testo
+    const text = ps.text
     if (ps.st === 1) {
       ps.chars += dt * T.typeSpeed
       if (ps.chars >= text.length) {
         ps.chars = text.length
         ps.st = 2
         ps.t = 0
+        if (ps.last && !fraseInviata && fraseTelefono && !scReached && !closing) {
+          fraseInviata = true
+          props.net.send({ t: 'hint', text: fraseTelefono })
+        }
       }
       const k = Math.floor(ps.chars)
       if (popView[i].typed.length !== k) {
@@ -333,7 +345,8 @@ function popupStep(dt) {
       if (ps.t >= T.hold) ps.st = 3
     }
     // la suora esce dal fascio: dopo un attimo il popup si spegne
-    if (ps.st <= 2) {
+    // (solo a frase completa: una frase iniziata si scrive sempre fino in fondo)
+    if (ps.st === 2) {
       ps.away = n.inBeam ? 0 : ps.away + dt
       if (ps.away > T.leaveAfter) ps.st = 3
     }
@@ -732,7 +745,7 @@ onBeforeUnmount(() => {
     <!-- popup delle suore rivelate (testi segnaposto in content/stadio3.js) -->
     <template v-for="(v, i) in popView" :key="i">
       <div v-if="v.on" :ref="(el) => (popEls[i] = el)" class="popup" role="note">
-        <span class="who">{{ v.titolo }}</span>
+        <span v-if="v.titolo" class="who">{{ v.titolo }}</span>
         <p><span>{{ v.typed }}</span><span class="rest">{{ v.rest }}</span></p>
       </div>
     </template>

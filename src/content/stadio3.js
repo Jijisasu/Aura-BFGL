@@ -20,14 +20,16 @@ export const suore = [
 // ===== TESTI SEGNAPOSTO: SOSTITUIRE =====
 // Qui sotto ci sono 6 voci PROVVISORIE, ricavate dalle note del modellatore (aula_L3_info.json, ghost_placement). L'ordine e'
 // quello delle suore sopra (monaca_01 .. monaca_06). Sostituisci `titolo` e `testo` con i testi veri.
+// Frasi delle suore (popup, senza voce): assegnate in ORDINE DI SCOPERTA (la prima suora illuminata dice la prima frase, ecc.).
+// Le suore scoperte dopo l'ultima frase non mostrano popup.
 export const popupSuore = [
-  { titolo: 'Monaca 1', testo: 'In piedi, le mani nascoste nelle maniche. [testo da inserire]' },
-  { titolo: 'Monaca 2', testo: 'Di tre quarti, le mani in preghiera. [testo da inserire]' },
-  { titolo: 'Monaca 3', testo: 'In ginocchio, in preghiera, accanto alle tombe. [testo da inserire]' },
-  { titolo: 'Monaca 4', testo: 'Curva, con le mani giunte. [testo da inserire]' },
-  { titolo: 'Monaca 5', testo: 'Il capo chino. [testo da inserire]' },
-  { titolo: 'Monaca 6', testo: 'Di profilo, attraversa la navata. [testo da inserire]' },
+  { titolo: '', testo: 'Ero qui prima di te.' },
+  { titolo: '', testo: 'Non avere paura del silenzio.' },
+  { titolo: '', testo: 'Fuori c\'era il mondo. Qui dentro, c\'eravamo noi.' },
+  { titolo: '', testo: 'Ho contato queste pietre. Una per ogni giorno.' },
 ]
+// Frase del narratore mostrata sul TELEFONO quando l'ultima frase delle suore ha finito di scriversi
+export const fraseTelefono = 'Qualcuno ti aspetta in fondo. Tieni ferma la luce.'
 // comportamento dei popup: velocita' di scrittura (lettere al secondo), secondi con il testo completo prima della dissolvenza,
 // durata della dissolvenza, secondi fuori dal fascio dopo i quali il popup si spegne, distanza sopra la testa (px)
 export const popupTuning = { typeSpeed: 32, hold: 4, fade: 0.7, leaveAfter: 0.5, lift: 28 }
