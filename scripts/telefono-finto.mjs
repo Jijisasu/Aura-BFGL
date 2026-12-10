@@ -2,10 +2,10 @@
 //   node scripts/telefono-finto.mjs <host> <CODICE>
 // <host>: es. localhost:8787 (ws), ws://localhost:8787, wss://mio-worker.workers.dev (o solo il nome host: wss).
 // All'ingresso (phase 'ingresso') invia {t:'inizia'} come il tasto INIZIA del telefono vero (ripetuto ogni secondo finche' lo
-// schermo non passa a 'stadio1'). Stadio 1: soffia (mic 0.8, 20/s). Stadio 2 fase A: swipe lenti singoli (v 1.2 ogni 4 s) finche' i 3 scomparti sono visti.
+// schermo non passa a 'stadio1'). Stadio 1: soffia (mic 0.8, 20/s). Stadio 2 fase A: swipe lenti singoli (v +-1.2 ogni 4 s, a coppie: avanti, avanti, indietro, indietro) finche' i 3 scomparti sono visti.
 // Fase B: dito frenetico: colpi di ~250 ms con drag dx=+35 a 30/s, rilascio swipe v 2.5, pausa 80 ms, e da capo.
 // Stadio 3: prima spazza lo sguardo (look) con yaw da -pi a +pi e ritorno a 0,25 rad/s, pitch fisso -0,1, 30 messaggi/s
-// (il fascio di 14 gradi resta su ogni suora per ~1,9 s > 1,5 s di rivelazione) per al massimo ~25 s o finche' ne ha
+// (il fascio di ~13 gradi resta su ogni suora per ~1,9 s > 1,5 s di rivelazione) per al massimo ~25 s o finche' ne ha
 // trovate >= 2. Poi invia {t:'recenter'} e look yaw 0 / pitch 0, e cammina in avanti ({t:'move', x:0, y:1}, 20/s) verso
 // Santa Chiara finche' non arriva la fase 'santa-chiara' (ne stampa il tempo). Allora rilascia il joystick
 // ({t:'move', x:0, y:0}) e aspetta la fase 'fine' (chiusura: Santa Chiara finisce di parlare, ~4 s, risalita luminosa ~7 s):
@@ -51,7 +51,7 @@ function done(code, msg) {
   } catch {}
   process.exit(code)
 }
-setTimeout(() => done(1, `TIMEOUT: 420 s senza arrivare alla fase fine (fase attuale: ${phase}, trovate: ${found}/3)`), 420_000)
+setTimeout(() => done(1, `TIMEOUT: 420 s senza arrivare alla fase fine (fase attuale: ${phase}, trovate: ${found}/6)`), 420_000)
 
 // --- Ingresso: il tasto INIZIA del telefono ---
 every(1000, () => {
@@ -74,10 +74,14 @@ function onPlay(id) {
 }
 
 // --- Stadio 2, fase A: swipe lenti ogni 4 s finche' seen == 3 ---
+// La ruota finale ha 3 soste in fila (non piu' un giro continuo): gli swipe vanno avanti e indietro (+ + - -) cosi' le visita tutte.
+const SWIPE_PATTERN = [1, 1, -1, -1]
+let swipeN = 0
 every(4000, () => {
   if (phase === 'stadio2' && seen < 3) {
-    send({ t: 'swipe', v: 1.2 })
-    log('-> swipe lento v=1.2 (visti: ' + seen + ')')
+    const dir = SWIPE_PATTERN[swipeN++ % SWIPE_PATTERN.length]
+    send({ t: 'swipe', v: 1.2 * dir })
+    log('-> swipe lento v=' + 1.2 * dir + ' (visti: ' + seen + ')')
   }
 })
 
@@ -124,7 +128,7 @@ every(33, () => {
   }
   if (found >= 2 || now - sweepStart > SWEEP_MAX_MS) {
     s3 = 'walk'
-    log(`-> fine spazzata (trovate: ${found}/3): recenter, sguardo dritto, cammino in avanti`)
+    log(`-> fine spazzata (trovate: ${found}/6): recenter, sguardo dritto, cammino in avanti`)
     send({ t: 'recenter' })
     send({ t: 'look', yaw: 0, pitch: 0 })
     walkAt = now + 1200
@@ -178,7 +182,7 @@ function connect() {
       if (phase === 'santa-chiara') {
         s3 = 'done'
         send({ t: 'move', x: 0, y: 0 })
-        log(`fase santa-chiara dopo ${((Date.now() - t0) / 1000).toFixed(1)} s (trovate: ${found}/3): rilascio il joystick e attendo la fase fine`)
+        log(`fase santa-chiara dopo ${((Date.now() - t0) / 1000).toFixed(1)} s (trovate: ${found}/6): rilascio il joystick e attendo la fase fine`)
       } else if (phase === 'fine') {
         done(0, `OK: fase fine ricevuta dopo ${((Date.now() - t0) / 1000).toFixed(1)} s`)
       }

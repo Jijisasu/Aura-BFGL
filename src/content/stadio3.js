@@ -1,29 +1,28 @@
 // Stadio 3 (le suore): posizioni e parametri (le voci e i sottotitoli stanno in src/content/voci.js; le suore trovate sono mute). Modifica qui testi e valori.
 //
-// Coordinate: sono quelle dell'aula segnaposto (ingresso a z = +22, palco a z = -22, y verso l'alto).
-// `position` = punto dei PIEDI della suora. La camera sta ferma a circa (0, 2.6, 0) e guarda verso il palco (-Z):
-//   - sinistra, tra i sedili: serve girarsi di circa 95 gradi
-//   - destra, vicino alla parete: circa 55 gradi
-//   - sul palco, in fondo: quasi di fronte, ma lontana (si trova solo puntando bene la luce)
-// Se usi un modello vero dell'aula (aula3.glb) regola le posizioni di conseguenza.
-
+// MODELLI FINALI: le 6 suore e Santa Chiara stanno in public/models/finali/aula_L3_ghosts.glb (nodi monaca_01..06 e
+// santa_chiara, con l'origine ai piedi e rivolte verso +Z nel nodo). I nodi NON contengono la posizione: si applicano
+// qui position (piedi, metri) e rotY (gradi attorno a Y), presi da aula_L3_info.json (ghost_placement).
+// Coordinate dell'aula finale: la navata va da z = -4,5 a 7,5, il portico (dove si parte) e' a z = -9, l'abside a z = +8.
+// height = altezza della figura (m), serve per puntare il fascio al centro del corpo.
 export const suore = [
-  {
-    id: 'sinistra',
-    name: 'La suora tra i sedili',
-    position: [-5.2, 0.84, 0.5],
-  },
-  {
-    id: 'destra',
-    name: 'La suora vicino alla parete',
-    position: [7.4, 0.24, -5],
-  },
-  {
-    id: 'palco',
-    name: 'La suora sul palco',
-    position: [-6.5, 0.9, -15.5], // fuori dal fascio iniziale (~23 gradi a sinistra): va cercata
-  },
-  // opzionale per ogni suora: model: '/models/altra-suora.glb' (altrimenti vale tuning.model.url)
+  { id: 'monaca_01', name: 'In piedi vicino all\'ingresso', node: 'monaca_01', position: [-1.1, 0, -4.0], rotY: 165, height: 1.65 },
+  { id: 'monaca_02', name: 'Tre quarti, mani in preghiera', node: 'monaca_02', position: [1.3, 0, -1.5], rotY: 190, height: 1.7 },
+  { id: 'monaca_03', name: 'In ginocchio accanto alle tombe', node: 'monaca_03', position: [0.9, 0, 1.3], rotY: 170, height: 1.28 },
+  { id: 'monaca_04', name: 'Curva con le mani giunte', node: 'monaca_04', position: [-1.1, 0, 3.3], rotY: 15, height: 1.47 },
+  { id: 'monaca_05', name: 'Capo chino', node: 'monaca_05', position: [1.2, 0, 4.4], rotY: 200, height: 1.63 },
+  { id: 'monaca_06', name: 'Di profilo, attraversa la navata', node: 'monaca_06', position: [-0.5, 0, 5.9], rotY: 0, height: 1.66 },
+]
+
+// SEGNAPOSTO (si usa solo se i modelli finali non si caricano: aula segnaposto con ingresso a z = +22, palco a z = -22).
+// La camera sta ferma a circa (0, 2.6, 0) e guarda verso il palco (-Z).
+export const suorePlaceholder = [
+  { id: 'sinistra', name: 'La suora tra i sedili', position: [-5.2, 0.84, 0.5], height: 1.7 },
+  { id: 'destra', name: 'La suora vicino alla parete', position: [7.4, 0.24, -5], height: 1.7 },
+  { id: 'palco', name: 'La suora sul palco', position: [-6.5, 0.9, -15.5], height: 1.7 },
+  { id: 'sinistra2', name: 'Seconda suora a sinistra', position: [-3.2, 0.6, -7], height: 1.7 },
+  { id: 'destra2', name: 'Seconda suora a destra', position: [4.6, 0.5, -9], height: 1.7 },
+  { id: 'fondo', name: 'La suora in fondo', position: [2.5, 0.9, -14], height: 1.7 },
 ]
 
 // Santa Chiara: la quarta e ultima figura. Sta sul palco, al centro, sempre visibile fin dall'inizio dello stadio con
@@ -33,7 +32,11 @@ export const suore = [
 // (stesse convenzioni di suora.glb: piedi nell'origine, rivolta verso +Z, alta ~1,7 m prima della scala `scale`).
 export const santaChiara = {
   name: 'Santa Chiara',
-  position: [0, 0.9, -16.5],
+  position: [0, 0.3, 7.7], // modelli finali: sul palco in fondo all'abside
+  rotY: 180, // gradi: rivolta verso la navata (-Z)
+  haloCenterY: 1.85, // modelli finali: centro dell'aureola (m, locale) e raggio interno oltre il quale i punti sono aureola/raggi (pulsano)
+  haloInnerR: 0.3,
+  placeholderPosition: [0, 0.9, -16.5],
   speakDistance: 4, // m (orizzontali): entro questa distanza si illumina e parla
   idleLevel: 0.3, // livello di bagliore/luce/aureola prima di parlare (0..1), cosi' si vede al buio
   intensifySeconds: 1.5, // tempo per salire da idleLevel a 1
@@ -68,9 +71,9 @@ export const tuning = {
 
   // rivelazione: tempo (s) con il fascio sulla suora; fuori dal fascio il contatore scende di focusDecay s al secondo
   revealSeconds: 1.5,
-  beamAngleDeg: 14, // semi-apertura del fascio (gradi): vale per la luce e per il riconoscimento
+  beamAngleDeg: 13, // semi-apertura del fascio (gradi): vale per la luce, per i punti rivelati e per il riconoscimento
   focusDecay: 1.5,
-  maxDistance: 60, // oltre questa distanza (m) non si rivela
+  maxDistance: 60, // aula segnaposto: oltre questa distanza (m) non si rivela (con i modelli finali vale beam.maxDist)
 
   // bagliore della suora rivelata: dissolvenza in entrata (s), valore col fascio sopra, valore di riposo
   glowFade: 0.6,
@@ -84,6 +87,16 @@ export const tuning = {
   damp: 10, // smorzamento dell'orientamento della camera (piu' alto = piu' pronto)
   pitchLimitDeg: 60, // su e giu' rispetto alla vista iniziale; l'imbardata (yaw) e' illimitata
   debugDragSensitivity: 0.004, // rad per pixel (trascinamento del mouse sul display, solo ?debug)
+
+  // LANTERNA A PUNTI (modelli finali, livello 03): i punti dell'aula hanno un livello base al buio (config.finali.l3.base)
+  // piu' il contributo del fascio. softness = quanto e' sfumato il bordo del cono (0 netto .. 1 tutto sfumato);
+  // maxDist = portata (m) oltre la quale il fascio sfuma a zero; gain = forza del fascio sui punti dell'aula e sulle suore
+  beam: { softness: 0.65, maxDist: 9, gain: 1.1 },
+  // suore fantasma: base al buio (0 = invisibili finche' non le illumini), bagliore da rivelata (glowLit con il fascio sopra, un quarto a riposo),
+  // e quanto si accendono mentre il fascio e' su di loro (prima di trovarle)
+  ghost: { hidden: 0.0, glowLit: 0.4, focusBoost: 0.3 },
+  // Santa Chiara (punti): luminosita' di base sempre accesa; l'alone pulsa (velocita' rad/s, ampiezza a riposo e mentre parla)
+  santa: { base: 0.55, pulseSpeed: 2.2, pulseIdle: 0.35, pulseSpeaking: 0.9, float: 0.04 },
 
   // torcia: luce a faro attaccata alla camera. decay 1.2 e distance 45 danno una caduta dolce con la distanza
   flashlight: { color: 0xffe2b8, intensity: 40, decay: 1.2, distance: 45, penumbra: 0.85 },

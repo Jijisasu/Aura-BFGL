@@ -9,7 +9,7 @@ export const aulaConfig = {
   modelUrl: '/models/aula.glb',
 
   // frazione del percorso a cui la camera si ferma (0 = ingresso, 1 = punto `end`)
-  stopFraction: 0.5,
+  stopFraction: 0.55,
 
   fov: 55,
   background: 0x1a1410,
@@ -28,12 +28,13 @@ export const aulaConfig = {
       lookStart: { x: 0, y: 2.3, z: -18 },
       lookEnd: { x: 0, y: 2.0, z: -18 },
     },
-    // Modello .glb: valori di partenza, da regolare guardando il modello vero
+    // Modello FINALE aula_L1 (e vecchio modello unico): parte dal portico (z -8,4, occhio 1,6 m) e cammina lungo la navata
+    // verso +Z. Si ferma a stopFraction del percorso (vedi sopra): start -> end e' lungo 14,4 m, 0,55 = circa z -0,5.
     model: {
-      start: { x: 0, y: 1.7, z: 15 },
-      end: { x: 0, y: 1.7, z: -15 },
-      lookStart: { x: 0, y: 1.8, z: -15 },
-      lookEnd: { x: 0, y: 1.8, z: -15 },
+      start: { x: 0, y: 1.6, z: -8.4 },
+      end: { x: 0, y: 1.6, z: 6 },
+      lookStart: { x: 0, y: 1.65, z: -4 },
+      lookEnd: { x: 0, y: 2.0, z: 10 },
     },
   },
 
@@ -45,22 +46,83 @@ export const aulaConfig = {
     2: {
       modelUrl: '/models/aula2.glb',
       modelTransform: { scale: 1, x: 0, y: 0, z: 0, rotY: 0 },
-      camera: { placeholder: null, model: null },
+      // modello FINALE: camera ferma davanti alla ruota (che sta in z=1, apertura sul lato -Z). distance = metri tra la
+      // camera e il centro della ruota; eye = quota dell'occhio (leggermente sopra il ripiano, y 1,75, per vedere gli oggetti)
+      camera: { placeholder: null, model: { pos: { x: 0, y: 2.05, z: -0.75 }, look: { x: 0, y: 1.72, z: 1 } } },
     },
     // terza stanza (finale, di notte): /models/aula3.glb, altrimenti l'aula segnaposto senza cilindro.
     // Stessa posa della 2 per default (null = punto di arresto dello stadio 1)
     3: {
       modelUrl: '/models/aula3.glb',
       modelTransform: { scale: 1, x: 0, y: 0, z: 0, rotY: 0 },
-      camera: { placeholder: null, model: null },
+      // modello FINALE: si parte dal portico (z -8,4) guardando +Z (verso l'abside e Santa Chiara)
+      camera: { placeholder: null, model: { pos: { x: 0, y: 1.6, z: -8.4 }, look: { x: 0, y: 1.6, z: -4 } } },
       // Limiti di camminata (stadio 3), in metri, sul piano XZ: { minX, maxX, minZ, maxZ }. La camera resta all'altezza
       // d'occhio della posa e si muove solo dentro questo rettangolo. Segnaposto: pareti a x = +-9 (margine 0,5 m);
       // minZ = 2,5 m davanti a Santa Chiara (z = -16,5), quindi mai sul palco; maxZ resta nella parte alta delle file
       // (il pavimento sale verso l'ingresso e l'occhio e' a quota fissa). Regola `model` per aula3.glb.
       walk: {
         placeholder: { minX: -8.5, maxX: 8.5, minZ: -14, maxZ: 12 },
-        model: { minX: -6, maxX: 6, minZ: -10, maxZ: 10 },
+        // modello FINALE: restare nella navata, |x| <= 1 (ai lati tombe e pozzi). eye = quota dell'occhio in funzione di z
+        // (pavimento 0 in navata, palco a 0,30 per z > 4,5), interpolata linearmente
+        model: {
+          minX: -1.0,
+          maxX: 1.0,
+          minZ: -8.4,
+          maxZ: 6.0,
+          eye: [
+            [-8.4, 1.6],
+            [4.0, 1.6],
+            [5.3, 1.9],
+            [6.0, 1.95],
+          ],
+        },
       },
+    },
+  },
+  // MODELLI FINALI (public/models/finali/, vedi README). Se un file manca/non e' valido si ripiega sul vecchio percorso
+  // (/models/aula*.glb) e poi sul segnaposto. enabled: false li esclude tutti.
+  finali: {
+    enabled: true,
+    url: {
+      L1: '/models/finali/aula_L1.glb',
+      L2: '/models/finali/aula_L2.glb',
+      L2points: '/models/finali/aula_L2_points.glb',
+      L3points: '/models/finali/aula_L3_points.glb',
+      L3shell: '/models/finali/aula_L3_shell.glb',
+      L3ghosts: '/models/finali/aula_L3_ghosts.glb',
+      ferro: '/models/finali/ferro_ostie.glb',
+      gomitolo: '/models/finali/gomitolo_ago.glb',
+      spezie: '/models/finali/spezie.glb',
+    },
+    // livello 01: luce neutra e chiara (la superficie) e nebbia chiara
+    l1: { background: 0xc8d1db, fog: { color: 0xc8d1db, density: 0.012 }, hemi: 1.1, sun: 1.7 },
+    // livello 02: grigio medio, luce piu' bassa e un faro sulla ruota
+    l2: { background: 0x2a2a2a, fog: { color: 0x2a2a2a, density: 0.016 }, hemi: 0.9, sun: 0.9, wheelLight: 3.5 },
+    // polvere/memoria (aula_L2_points) sopra il livello 02: opacita' bassa; se non piace: opacity 0
+    dust: { opacity: 0.15, size: 0.012 },
+    // ruota (nodo ruota_drum di aula_L2): UNA apertura da ~140 gradi e un ripiano a mezzaluna. Gli oggetti stanno sul ripiano
+    // (y locale shelfY) a radius dal centro, a stepDeg gradi uno dall'altro; i 3 "scomparti" sono 3 soste del tamburo a
+    // stepDeg gradi (non piu' 120: con una sola apertura non si potrebbero vedere). L'oggetto i e' quello dello scomparto i
+    // (0 ferro, 1 gomitolo, 2 spezie). scale = ingrandimento per leggibilita'
+    wheel: {
+      stepDeg: 50,
+      shelfY: 0.1,
+      radius: 0.2,
+      objects: [
+        { scale: 1.1, rotYDeg: 0, tiltXDeg: 65, lift: 0.05 },
+        { scale: 1.6, rotYDeg: 0 },
+        { scale: 1.6, rotYDeg: 0 },
+      ],
+    },
+    // livello 03: punti bianchi su nero. base = luminosita' al buio dell'aula; gain = forza del fascio; size = metri
+    l3: {
+      base: 0.1,
+      gain: 1.7,
+      size: 0.022,
+      grow: 0.3,
+      ghost: { hidden: 0.0, gain: 1.1, size: 0.016 },
+      santa: { base: 0.7, size: 0.02 },
     },
   },
 

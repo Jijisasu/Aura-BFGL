@@ -12,6 +12,7 @@ import { createFogLayer } from '../fogLayer.js'
 import { tuning } from '../content/stadio2.js'
 import { suoraPerScomparto } from '../content/voci.js'
 import { chiusura } from '../content/stadio3.js'
+import { aulaConfig } from '../aula/config.js'
 
 // Stadio 2 (display): seconda aula (stessa camera dello stadio 1), nebbia che si dirada da sola, poi un cilindro
 // con 3 scomparti che si fa girare con gli swipe dal telefono.
@@ -124,7 +125,9 @@ watch(peer, (v) => v && sendState())
 // --- Input (telefono e tastiera di debug) ---
 function kick(dw) {
   if (!active || mode !== 'play') return
-  omega = clamp(omega + dw, -40, 40)
+  // ruota finale, fase A: uno swipe porta di una sola sosta (velocita' limitata: sopra snapBelow quanto basta per una sosta)
+  const cap = drumIsFinal && phase === 'A' ? p.snapBelow + 1.3 : 40
+  omega = clamp(omega + dw, -cap, cap)
   snapping = false
 }
 
@@ -192,10 +195,16 @@ function skipToB(force = false) {
 }
 
 // --- Notte: le luci scendono, tutto vira al blu (reversibile: si ripristina dai valori originali) ---
+// nella versione con i modelli finali (scala di grigi) la notte resta neutra; col segnaposto vira al blu
+const FINAL = () => !!scene?.room?.final
 const NAVY_BG = new THREE.Color(0x05070f)
 const NIGHT_HEMI_SKY = new THREE.Color(0x1b2a55)
 const NIGHT_HEMI_GROUND = new THREE.Color(0x0a1024)
 const NIGHT_LIGHT = new THREE.Color(0x7f9bdc)
+const GRAY_BG = new THREE.Color(0x000000)
+const GRAY_HEMI_SKY = new THREE.Color(0x303030)
+const GRAY_HEMI_GROUND = new THREE.Color(0x101010)
+const GRAY_LIGHT = new THREE.Color(0x909090)
 const tmpC = new THREE.Color()
 
 function collectLights() {
@@ -217,17 +226,19 @@ function applyNight(n, out = 0) {
   if (key === lastNightKey) return
   lastNightKey = key
   const k = (1 - n * (1 - p.nightLights)) * (1 - out)
+  const gray = FINAL()
   for (const r of lightReg) {
     r.l.intensity = r.i * k
     if (r.l.isHemisphereLight) {
-      r.l.color.copy(r.c).lerp(NIGHT_HEMI_SKY, n)
-      r.l.groundColor.copy(r.g).lerp(NIGHT_HEMI_GROUND, n)
+      r.l.color.copy(r.c).lerp(gray ? GRAY_HEMI_SKY : NIGHT_HEMI_SKY, n)
+      r.l.groundColor.copy(r.g).lerp(gray ? GRAY_HEMI_GROUND : NIGHT_HEMI_GROUND, n)
     } else {
-      r.l.color.copy(r.c).lerp(NIGHT_LIGHT, n * 0.6)
+      r.l.color.copy(r.c).lerp(gray ? GRAY_LIGHT : NIGHT_LIGHT, n * 0.6)
     }
   }
-  scene.scene.background.copy(bgOrig).lerp(NAVY_BG, n)
-  if (scene.scene.fog && fogOrig) scene.scene.fog.color.copy(fogOrig).lerp(NAVY_BG, n)
+  const bgN = gray ? GRAY_BG : NAVY_BG
+  scene.scene.background.copy(bgOrig).lerp(bgN, n)
+  if (scene.scene.fog && fogOrig) scene.scene.fog.color.copy(fogOrig).lerp(bgN, n)
   scene.renderer.setClearColor(scene.scene.background, 1)
   scene.renderer.toneMappingExposure = 1 - n * (1 - p.nightExposure)
   if (vignetteEl.value) vignetteEl.value.style.opacity = (n * 0.55).toFixed(3)
@@ -235,6 +246,13 @@ function applyNight(n, out = 0) {
 
 // Terza stanza: luce di luna fredda dal lato delle finestre, ambiente quasi spento, sfondo blu notte
 function setupMoonRoom() {
+  if (scene.room?.final) {
+    // modelli finali: il livello 03 e' solo punti su nero (sfondo, nebbia e luci le imposta la scena); resta una vignetta lieve
+    if (vignetteEl.value) vignetteEl.value.style.opacity = '0.25'
+    lightReg = []
+    bgOrig = null
+    return
+  }
   const m = tuning.moon
   scene.scene.traverse((o) => {
     if (o.isLight) {
@@ -267,6 +285,12 @@ function setupMoonRoom() {
 }
 
 function removeDrum() {
+  if (drumIsFinal) {
+    // la ruota fa parte della stanza 2: la smaltisce swapRoom insieme al resto
+    drumGroup = null
+    drum = null
+    return
+  }
   const holder = drumGroup?.parent
   if (holder) {
     holder.parent?.remove(holder)
@@ -305,24 +329,44 @@ function startHold() {
   omega = dir * Math.max(Math.abs(omega), p.speedThreshold * 1.2)
 }
 
+// --- Soste del tamburo ---
+// segnaposto: 3 scomparti a 120 gradi, il cilindro gira all'infinito. Ruota finale: UNA apertura e 3 oggetti sul ripiano
+// a stepDeg gradi (config.finali.wheel); le soste valide sono 3 attorno a theta = PI (apertura verso la camera) e in fase A
+// il tamburo e' limitato a quel settore (in fase B gira libero).
+const WSTEP = (aulaConfig.finali.wheel.stepDeg * Math.PI) / 180
+const nearestStop = (th) => (drumIsFinal ? Math.PI + clamp(Math.round((th - Math.PI) / WSTEP), -1, 1) * WSTEP : Math.round(th / STEP) * STEP)
+const stopIndex = (th) =>
+  drumIsFinal ? clamp(Math.round((th - Math.PI) / WSTEP), -1, 1) + 1 : (((-Math.round(th / STEP)) % 3) + 3) % 3
+
 function physics(dt, now) {
   // fase A: mentre il dito trascina, il dito comanda (attrito alto). Fase B: attrito normale, il dito aggiunge velocita'.
   const dragging = phase === 'A' && now - lastDragAt < 160
   omega *= Math.exp(-(dragging ? 14 : p.friction) * dt)
   if (phase === 'A' && !dragging && Math.abs(omega) < p.snapBelow) snapping = true
-  const nearest = Math.round(theta / STEP) * STEP
+  const nearest = nearestStop(theta)
   if (snapping && phase === 'A') {
     omega += (nearest - theta) * p.snapStrength * dt
     omega *= Math.exp(-p.snapDamp * dt)
   }
   theta += omega * dt
+  if (drumIsFinal && phase === 'A') {
+    // fase A: il tamburo non va oltre le soste estreme (rimbalza piano)
+    const lim = WSTEP * 1.3
+    if (theta > Math.PI + lim) {
+      theta = Math.PI + lim
+      omega = -Math.abs(omega) * 0.25
+    } else if (theta < Math.PI - lim) {
+      theta = Math.PI - lim
+      omega = Math.abs(omega) * 0.25
+    }
+  }
   return nearest
 }
 
 function logic(dt, now) {
   const nearest = physics(dt, now)
   const err = Math.abs(nearest - theta)
-  const idx = (((-Math.round(theta / STEP)) % 3) + 3) % 3 // scomparto rivolto alla camera
+  const idx = stopIndex(theta) // scomparto rivolto alla camera
   const settled = Math.abs(omega) < p.settleSpeed && err <= (p.facingDeg * Math.PI) / 180
 
   if (phase === 'A') {
@@ -502,6 +546,7 @@ function frame(now) {
 
 // --- Costruzione del cilindro davanti alla camera ---
 let drumGroup = null // gruppo che ruota (angolo theta)
+let drumIsFinal = false // true: il tamburo e' il nodo ruota_drum di aula_L2
 
 // ?debug&stadio=3: parto direttamente dalla terza stanza (notte), con dissolvenza dal nero
 async function buildNight3() {
@@ -515,6 +560,17 @@ async function buildNight3() {
 async function build() {
   await scene.ready
   if (unmounted) return
+  const finalDrum = scene.room?.extras?.drum
+  if (finalDrum) {
+    // modello finale: ruota_drum (con gli oggetti figli) e' gia' nella stanza; camera fissa davanti all'apertura
+    drumGroup = finalDrum
+    drumIsFinal = true
+    theta = Math.PI - WSTEP // parte con lo scomparto 0 (ferro) al centro dell'apertura
+    applyWheelCamera()
+    collectLights()
+    ready = true
+    return
+  }
   const { pos, look } = scene.basePose
   const d = tuning.drum
   const fwd = new THREE.Vector3(look.x - pos.x, 0, look.z - pos.z)
@@ -553,6 +609,17 @@ async function build() {
   ready = true
 }
 
+// posa della camera davanti alla ruota (modelli finali): distanza dall'apertura, quota dell'occhio, quota guardata
+const wheelCam = { distance: 1.75, eye: 2.05, lookY: 1.72 }
+const WHEEL = { x: 0, y: 1.65, z: 1 } // centro del tamburo in aula_L2
+function applyWheelCamera() {
+  if (!scene) return
+  scene.setFixedPose(
+    new THREE.Vector3(WHEEL.x, wheelCam.eye, WHEEL.z - wheelCam.distance),
+    new THREE.Vector3(WHEEL.x, wheelCam.lookY, WHEEL.z)
+  )
+}
+
 // --- Debug ---
 async function setupPane() {
   const { Pane } = await import('tweakpane')
@@ -574,6 +641,26 @@ async function setupPane() {
     skipToB(true)
     startHold()
   })
+  if (!props.direct3) {
+    const w = pane.addFolder({ title: 'Ruota e polvere (modelli finali)', expanded: false })
+    w.addBinding(wheelCam, 'distance', { label: 'Distanza camera (m)', min: 0.8, max: 5, step: 0.05 }).on('change', applyWheelCamera)
+    w.addBinding(wheelCam, 'eye', { label: 'Quota occhio (m)', min: 1.2, max: 2.8, step: 0.02 }).on('change', applyWheelCamera)
+    w.addBinding(wheelCam, 'lookY', { label: 'Quota guardata (m)', min: 1.2, max: 2.4, step: 0.02 }).on('change', applyWheelCamera)
+    const dust = { opacity: aulaConfig.finali.dust.opacity, size: aulaConfig.finali.dust.size }
+    const setDust = () => {
+      for (const m of scene?.room?.extras?.dustMats || []) {
+        m.opacity = dust.opacity
+        m.size = dust.size
+      }
+    }
+    w.addBinding(dust, 'opacity', { label: 'Opacità polvere', min: 0, max: 1, step: 0.01 }).on('change', setDust)
+    w.addBinding(dust, 'size', { label: 'Dimensione polvere (m)', min: 0.005, max: 0.06, step: 0.001 }).on('change', setDust)
+    for (const [i, o] of aulaConfig.finali.wheel.objects.entries()) {
+      w.addBinding(o, 'scale', { label: 'Scala oggetto ' + (i + 1), min: 0.5, max: 4, step: 0.05 }).on('change', () => {
+        scene?.room?.extras?.objects?.[i]?.children[0]?.scale.setScalar(o.scale)
+      })
+    }
+  }
   props.voice.addToPane(pane)
   const ph = f.addFolder({ title: 'Telefono finto' })
   ph.addButton({ title: 'Apri telefono finto' }).on('click', () => window.open(`/c/${props.code}?debug`, '_blank'))
@@ -582,6 +669,19 @@ async function setupPane() {
 onMounted(() => {
   scene = createAulaScene(aulaEl.value, { reduceMotion: reduce, variant: props.direct3 ? 3 : 2, stopFraction: props.stopAt })
   sceneRef.value = scene
+  // solo ?debug: ganci per controllare la scena da console / script di prova (angolo del cilindro, scena)
+  if (debug)
+    window.__crypta = {
+      scene,
+      setTheta: (v) => {
+        theta = v
+        omega = 0
+        snapping = false
+      },
+      get state() {
+        return { theta, omega, mode, phase, seenCount, night, active }
+      },
+    }
   offs = [props.net.on('swipe', onSwipe), props.net.on('drag', onDrag), props.net.on('skip', () => skipToB())]
   if (debug) window.addEventListener('keydown', onKey)
   if (props.direct3) {

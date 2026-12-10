@@ -1,6 +1,7 @@
 import * as THREE from 'three'
 import { loadRoom } from './loadRoom.js'
 import { aulaConfig } from './config.js'
+import { beamUniforms } from './pointsReveal.js'
 
 const easeInOutSine = (x) => -(Math.cos(Math.PI * x) - 1) / 2
 const lerp = (a, b, t) => a + (b - a) * t
@@ -65,9 +66,42 @@ export function createAulaScene(container, { reduceMotion = false, variant = 1, 
 
   let roomRoot = null
   let extraLights = []
+  let currentRoom = null
+  let emaDt = 1 / 60
+  let lastAdapt = 0
+  let curPR = Math.min(window.devicePixelRatio || 1, 2)
+
+  // luci, sfondo e nebbia dei modelli FINALI (vedi config.finali)
+  function setupFinalLighting(room, v) {
+    const F = cfg.finali
+    const L = v === 1 ? F.l1 : v === 2 ? F.l2 : null
+    if (!L) {
+      // livello 03: solo punti su nero (nessuna luce, nessuna nebbia)
+      scene.background = new THREE.Color(0x000000)
+      scene.fog = null
+      renderer.setClearColor(0x000000, 1)
+      renderer.toneMappingExposure = 1
+      return
+    }
+    scene.background = new THREE.Color(L.background)
+    renderer.setClearColor(L.background, 1)
+    scene.fog = L.fog?.density > 0 ? new THREE.FogExp2(L.fog.color, L.fog.density) : null
+    const hemi = new THREE.HemisphereLight(0xffffff, 0xb8b8b8, L.hemi)
+    const sun = new THREE.DirectionalLight(0xffffff, L.sun)
+    sun.position.set(3, 12, -6)
+    extraLights = [hemi, sun]
+    if (v === 2 && L.wheelLight > 0) {
+      // faro sulla ruota: illumina gli oggetti nell'apertura
+      const pl = new THREE.PointLight(0xffffff, L.wheelLight, 7, 1.6)
+      pl.position.set(0.1, 2.3, 0.1)
+      extraLights.push(pl)
+    }
+    scene.add(...extraLights)
+  }
 
   function installRoom(room, v, initial) {
     kind = room.kind
+    currentRoom = room
     const fixed = v === 1 ? null : cfg.variants?.[v]?.camera?.[room.kind]
     path = fixed
       ? { start: fixed.pos, end: fixed.pos, lookStart: fixed.look, lookEnd: fixed.look }
@@ -75,8 +109,10 @@ export function createAulaScene(container, { reduceMotion = false, variant = 1, 
     if (initial && v !== 1) f = Math.min(1, Math.max(0, stopFraction ?? cfg.stopFraction))
     roomRoot = room.root
     scene.add(room.root)
-    // la stanza 3 (notte) riceve le sue luci dal chiamante
-    if (room.kind === 'model' && v !== 3) {
+    if (room.final) {
+      setupFinalLighting(room, v)
+    } else if (room.kind === 'model' && v !== 3) {
+      // la stanza 3 (notte) riceve le sue luci dal chiamante
       // il modello vero puo' non avere luci: aggiungo un'illuminazione calda di base
       const hemi = new THREE.HemisphereLight(0xfff0d8, 0x6b5440, 1.4)
       const sun = new THREE.DirectionalLight(0xffe6c4, 1.6)
@@ -112,6 +148,15 @@ export function createAulaScene(container, { reduceMotion = false, variant = 1, 
     installRoom(room, v, false)
   }
 
+  // sposta la posa fissa della camera (stadi 2 e 3): usato dai pannelli debug
+  function setFixedPose(p, l) {
+    if (!path) return
+    path = { start: p, end: p, lookStart: l, lookEnd: l }
+    f = 0
+    applyPose(0)
+    basePose = { pos: pos.clone(), look: look.clone() }
+  }
+
   // ganci per frame (stadio 3): chiamati dopo la posa della camera e prima del rendering; possono cambiarne l'orientamento
   const frameHooks = new Set()
   function onFrame(fn) {
@@ -121,6 +166,17 @@ export function createAulaScene(container, { reduceMotion = false, variant = 1, 
 
   function update(dt, time, u, stop) {
     if (disposed || !path) return
+    // risoluzione adattiva (solo modelli finali): se i frame durano > ~34 ms si scende di un quarto di pixel ratio (minimo 1)
+    emaDt += (dt - emaDt) * 0.04
+    if (currentRoom?.final && curPR > 1 && time - lastAdapt > 2 && emaDt > 0.034) {
+      curPR = Math.max(1, curPR - 0.25)
+      renderer.setPixelRatio(curPR)
+      resize()
+      lastAdapt = time
+      emaDt = 0.02
+    }
+    beamUniforms.uScale.value = renderer.domElement.height / (2 * Math.tan((camera.fov * Math.PI) / 360))
+    beamUniforms.uTime.value = time
     const target = easeInOutSine(Math.min(1, Math.max(0, u))) * Math.min(1, Math.max(0, stop))
     f += (target - f) * (1 - Math.exp(-2.2 * Math.min(dt, 0.1)))
     applyPose(f)
@@ -151,6 +207,10 @@ export function createAulaScene(container, { reduceMotion = false, variant = 1, 
     prepareRoom,
     swapRoom,
     onFrame,
+    setFixedPose,
+    get room() {
+      return currentRoom
+    },
     renderer,
     update,
     dispose,

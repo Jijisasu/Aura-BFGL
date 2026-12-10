@@ -227,6 +227,11 @@ async function setupPane() {
   pane.addBinding(params, 'totalSeconds', { label: 'Durata soffio (s)', min: 3, max: 120, step: 1 })
   pane.addBinding(params, 'returnSpeed', { label: 'Vel. richiusura', min: 0.05, max: 2, step: 0.05 })
   pane.addBinding(params, 'stopAt', { label: 'Punto di arresto', min: 0, max: 1, step: 0.01 })
+  // percorso della camera nel modello finale (aula_L1): partenza e arrivo lungo la navata (z), altezza dell'occhio
+  const cm = aulaConfig.camera.model
+  pane.addBinding(cm.start, 'z', { label: 'Partenza z (m)', min: -9.4, max: 6, step: 0.1 })
+  pane.addBinding(cm.end, 'z', { label: 'Arrivo z (m, a stop=1)', min: -4, max: 7.5, step: 0.1 })
+  pane.addBinding(cm.start, 'y', { label: 'Quota occhio (m)', min: 1, max: 3, step: 0.05 }).on('change', (e) => (cm.end.y = e.value))
   pane.addBinding(params, 'count', { label: 'Densita nebbia', min: 40, max: 420, step: 5 })
   pane.addBinding(params, 'opacity', { label: 'Opacita nebbia', min: 0.05, max: 0.6, step: 0.01 })
   pane.addBinding(readout, 'progress', { label: 'Progresso', readonly: true, min: 0, max: 1, format: (v) => v.toFixed(3) })

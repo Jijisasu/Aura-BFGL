@@ -1,0 +1,378 @@
+{
+ "version": 1,
+ "coordinate_system": "glTF Y-up; la navata corre lungo Z: il portico/ingresso e' a z=-9.5..-4.6, l'abside a z=+7.5..+9.7 (la camera cammina verso +Z). Blender: y_gltf=z_blender, z_gltf=-y_blender",
+ "units": "m",
+ "files": {
+  "points": {
+   "file": "aula_L3_points.glb",
+   "nodes": [
+    "pointcloud_L3"
+   ],
+   "points": 274934,
+   "mb": 6.6
+  },
+  "ghosts": {
+   "file": "aula_L3_ghosts.glb",
+   "nodes": [
+    "monaca_01",
+    "monaca_02",
+    "monaca_03",
+    "monaca_04",
+    "monaca_05",
+    "monaca_06",
+    "santa_chiara"
+   ],
+   "points_per_node": {
+    "monaca_01": 11730,
+    "monaca_02": 11733,
+    "monaca_03": 11743,
+    "monaca_04": 12000,
+    "monaca_05": 11997,
+    "monaca_06": 11703,
+    "santa_chiara": 28999
+   },
+   "points": 99905,
+   "mb": 2.4
+  },
+  "shell": {
+   "file": "aula_L3_shell.glb",
+   "triangles": 5964,
+   "mb": 0.21,
+   "note": "nero, da disegnare solo in depth; arretrata di ~0.3 m rispetto ai punti"
+  }
+ },
+ "total_points": 374839,
+ "bbox_points": {
+  "min": [
+   -3.9,
+   -1.52,
+   -9.7
+  ],
+  "max": [
+   3.9,
+   9.9,
+   8.67
+  ]
+ },
+ "bbox_shell": {
+  "min": [
+   -4.33,
+   -1.82,
+   -9.7
+  ],
+  "max": [
+   4.48,
+   10.16,
+   9
+  ]
+ },
+ "floor_height": 0.0,
+ "floor_height_note": "pavimento navata y=0 (rugosita +-0.12); palco abside y=0.30 (z>4.5); pozzi/scale scendono fino a y=-1.5 a x=-3.5..-2.45 (z=0.6..4.7) e y=-1.25 a x=2.45..3.5 (z=-3.6..-0.4)",
+ "vault_top": 9.8,
+ "nave": {
+  "width": 7.0,
+  "x": [
+   -3.5,
+   3.5
+  ],
+  "z_range_navata": [
+   -4.5,
+   7.5
+  ],
+  "z_portico": [
+   -9.0,
+   -4.6
+  ],
+  "z_abside": [
+   7.5,
+   9.7
+  ]
+ },
+ "ghost_height": {
+  "monaca_01..06 in piedi": 1.65,
+  "monaca_03 in ginocchio": 1.3,
+  "santa_chiara": 1.8,
+  "santa_chiara_con_aureola_e_raggi": 2.27
+ },
+ "ghost_bbox": {
+  "monaca_01": {
+   "min": [
+    -0.45,
+    -0.05,
+    -0.43
+   ],
+   "max": [
+    0.43,
+    1.68,
+    0.41
+   ]
+  },
+  "monaca_02": {
+   "min": [
+    -0.42,
+    -0.04,
+    -0.39
+   ],
+   "max": [
+    0.41,
+    1.71,
+    0.42
+   ]
+  },
+  "monaca_03": {
+   "min": [
+    -0.62,
+    -0.04,
+    -0.6
+   ],
+   "max": [
+    0.64,
+    1.28,
+    0.63
+   ]
+  },
+  "monaca_04": {
+   "min": [
+    -0.43,
+    -0.06,
+    -0.41
+   ],
+   "max": [
+    0.42,
+    1.47,
+    0.69
+   ]
+  },
+  "monaca_05": {
+   "min": [
+    -0.4,
+    -0.07,
+    -0.39
+   ],
+   "max": [
+    0.45,
+    1.63,
+    0.43
+   ]
+  },
+  "monaca_06": {
+   "min": [
+    -0.47,
+    -0.06,
+    -0.44
+   ],
+   "max": [
+    0.43,
+    1.66,
+    0.45
+   ]
+  },
+  "santa_chiara": {
+   "min": [
+    -0.68,
+    -0.02,
+    -0.44
+   ],
+   "max": [
+    0.63,
+    2.27,
+    0.6
+   ]
+  }
+ },
+ "ghost_note": "origine ai piedi (y=0), figure rivolte verso +Z (glTF) nel nodo; monaca_02 gia' ruotata di 38 gradi, monaca_06 gia' di profilo (rivolta a +X). Il pavimento e' rugoso: alzare/abbassare di ~0.05 se necessario.",
+ "ghost_placement": {
+  "monaca_01": {
+   "position": [
+    -1.1,
+    0.0,
+    -4.0
+   ],
+   "rotationY_deg": 165,
+   "note": "in piedi frontale, mani nascoste nelle maniche, vicino all'ingresso"
+  },
+  "monaca_02": {
+   "position": [
+    1.3,
+    0.0,
+    -1.5
+   ],
+   "rotationY_deg": 190,
+   "note": "tre quarti, mani in preghiera"
+  },
+  "monaca_03": {
+   "position": [
+    0.9,
+    0.0,
+    1.3
+   ],
+   "rotationY_deg": 170,
+   "note": "in ginocchio in preghiera, accanto alle tombe"
+  },
+  "monaca_04": {
+   "position": [
+    -1.1,
+    0.0,
+    3.3
+   ],
+   "rotationY_deg": 15,
+   "note": "curva con mani giunte"
+  },
+  "monaca_05": {
+   "position": [
+    1.2,
+    0.0,
+    4.4
+   ],
+   "rotationY_deg": 200,
+   "note": "capo chino"
+  },
+  "monaca_06": {
+   "position": [
+    -0.5,
+    0.0,
+    5.9
+   ],
+   "rotationY_deg": 0,
+   "note": "di profilo (rivolta a +X nel nodo), cammina attraverso la navata"
+  },
+  "santa_chiara": {
+   "position": [
+    0.0,
+    0.3,
+    7.7
+   ],
+   "rotationY_deg": 180,
+   "note": "in fondo all'abside, sul palco (z=0.3), rivolta verso la navata"
+  }
+ },
+ "camera_path": [
+  {
+   "i": 0,
+   "position": [
+    0.0,
+    1.6,
+    -8.4
+   ],
+   "lookAt": [
+    0,
+    1.6,
+    -4.0
+   ]
+  },
+  {
+   "i": 1,
+   "position": [
+    0.2,
+    1.6,
+    -6.2
+   ],
+   "lookAt": [
+    0,
+    1.5,
+    -2.5
+   ]
+  },
+  {
+   "i": 2,
+   "position": [
+    -0.3,
+    1.6,
+    -3.8
+   ],
+   "lookAt": [
+    0,
+    1.5,
+    -0.5
+   ]
+  },
+  {
+   "i": 3,
+   "position": [
+    0.3,
+    1.6,
+    -1.4
+   ],
+   "lookAt": [
+    0,
+    1.5,
+    2.0
+   ]
+  },
+  {
+   "i": 4,
+   "position": [
+    -0.2,
+    1.6,
+    1.0
+   ],
+   "lookAt": [
+    0,
+    1.6,
+    4.5
+   ]
+  },
+  {
+   "i": 5,
+   "position": [
+    0.3,
+    1.6,
+    3.3
+   ],
+   "lookAt": [
+    0,
+    1.7,
+    6.0
+   ]
+  },
+  {
+   "i": 6,
+   "position": [
+    0.0,
+    1.9,
+    5.3
+   ],
+   "lookAt": [
+    0,
+    1.8,
+    7.7
+   ]
+  },
+  {
+   "i": 7,
+   "position": [
+    0.0,
+    1.95,
+    6.0
+   ],
+   "lookAt": [
+    0,
+    1.9,
+    7.7
+   ]
+  }
+ ],
+ "camera_path_note": "8 waypoint dall'ingresso (portico, z=-8.4) alla Santa Chiara (z=+7.7); altezza occhi 1.6 m, 1.9-1.95 m sul palco. Restare entro |x|<1.0 (a lato: tombe, pozzi con scale, rocce).",
+ "palette": {
+  "far_low": "#363636",
+  "mid_grey": "#c8c8c8",
+  "edge_white": "#ffffff",
+  "dust": "#6e6e6e",
+  "ghost_nuns": [
+   "#d9d9d9",
+   "#f0f0f0"
+  ],
+  "ghost_face_hands": "#f5f5f5",
+  "santa_chiara": [
+   "#ffffff",
+   "#ffffff",
+   "#f0f0f0"
+  ],
+  "halo": [
+   "#ffffff",
+   "#ffffff",
+   "#f0f0f0"
+  ],
+  "note": "SCALA DI GRIGI neutra (R=G=B per punto): COLOR_0 in lineare, float, VEC3; grigio scuro (lontano/basso) -> bianco puro (bordi, croci, nicchie); monache max ~0.94, Santa Chiara/aureola/raggi fino a 1.0. Versione a colori in public/models_color/"
+ }
+}

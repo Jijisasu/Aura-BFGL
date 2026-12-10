@@ -5,7 +5,8 @@ import { buildSuora } from '../aula/suora.js'
 import { loadGlb } from '../aula/loadRoom.js'
 import { disposeObject } from '../aula/scene.js'
 import { buildSantaChiara } from '../aula/santaChiara.js'
-import { suore, tuning, santaChiara, chiusura } from '../content/stadio3.js'
+import { suore, suorePlaceholder, tuning, santaChiara, chiusura } from '../content/stadio3.js'
+import { beamUniforms, setBeam } from '../aula/pointsReveal.js'
 import { wrapAngle } from '../orientation.js'
 import { aulaConfig } from '../aula/config.js'
 
@@ -38,11 +39,16 @@ const vigEl = ref(null)
 const peer = props.net.peer
 
 // parametri modificabili dal pannello debug (copia dei valori di default)
-const p = { ...tuning, flashlight: { ...tuning.flashlight } }
+const p = { ...tuning, flashlight: { ...tuning.flashlight }, beam: { ...tuning.beam }, ghost: { ...tuning.ghost }, santa: { ...tuning.santa } }
 const sp = { speakDistance: santaChiara.speakDistance }
 const readout = { found: 0, pos: '' }
 
 const { camera, scene: threeScene } = props.scene
+// modelli FINALI (punti): lanterna a shader, fantasmi in aula_L3_ghosts.glb. Altrimenti segnaposto con SpotLight
+const FINAL = !!props.scene.room?.final
+const ex = props.scene.room?.extras || {}
+const l3cfg = aulaConfig.finali.l3
+const pt = { base: l3cfg.base, size: l3cfg.size, ghostSize: l3cfg.ghost.size, santaSize: l3cfg.santa.size }
 const rad = (d) => (d * Math.PI) / 180
 const clamp = (x, a, b) => Math.min(b, Math.max(a, x))
 
@@ -61,6 +67,20 @@ const walkBox = (() => {
   const k = props.scene.kind === 'model' ? 'model' : 'placeholder'
   return aulaConfig.variants?.[3]?.walk?.[k] || { minX: -8, maxX: 8, minZ: -10, maxZ: 10 }
 })()
+const eyeTable = walkBox.eye || null
+// quota dell'occhio lungo la navata (interpolazione lineare tra i punti [z, y] di config.variants[3].walk.model.eye)
+function eyeAt(z, fallback) {
+  if (!eyeTable) return fallback
+  if (z <= eyeTable[0][0]) return eyeTable[0][1]
+  for (let i = 1; i < eyeTable.length; i++) {
+    if (z <= eyeTable[i][0]) {
+      const [z0, y0] = eyeTable[i - 1]
+      const [z1, y1] = eyeTable[i]
+      return y0 + ((y1 - y0) * (z - z0)) / (z1 - z0)
+    }
+  }
+  return eyeTable[eyeTable.length - 1][1]
+}
 const startPos = props.scene.basePose.pos
 let px = clamp(startPos.x, walkBox.minX, walkBox.maxX)
 let pz = clamp(startPos.z, walkBox.minZ, walkBox.maxZ)
@@ -77,27 +97,45 @@ let bobAmp = 0
 const spot = new THREE.SpotLight(p.flashlight.color, p.flashlight.intensity, p.flashlight.distance, rad(p.beamAngleDeg), p.flashlight.penumbra, p.flashlight.decay)
 spot.position.set(0, 0, 0)
 spot.target.position.set(0, 0, -1)
-camera.add(spot, spot.target)
+if (!FINAL) camera.add(spot, spot.target)
 threeScene.add(camera) // la camera deve stare nella scena perche' la sua luce figlia funzioni
 let lastVigKey = ''
 
 // --- suore ---
-const nuns = suore.map((def) => {
+// modelli finali: ogni suora e' un nodo di punti di aula_L3_ghosts.glb (materiale con shader del fascio); segnaposto: sagoma 3D
+const nunDefs = FINAL ? suore : suorePlaceholder
+const nuns = nunDefs.map((def, i) => {
   const feet = new THREE.Vector3(...def.position)
-  const built = buildSuora(p.nun.color)
   const holder = new THREE.Group()
   holder.position.copy(feet)
-  holder.add(built.group)
-  // si volta verso la camera (+Z locale)
-  const cp = props.scene.basePose.pos
-  holder.rotation.y = Math.atan2(cp.x - feet.x, cp.z - feet.z)
+  const ghost = FINAL ? ex.ghosts?.get(def.node) : null
+  let inner
+  let mats = []
+  let umats = null
+  if (ghost) {
+    inner = ghost.node
+    umats = ghost.mats
+    holder.rotation.y = rad(def.rotY || 0)
+  } else {
+    const built = buildSuora(p.nun.color)
+    inner = built.group
+    mats = built.materials
+    // si volta verso la camera (+Z locale)
+    const cp = props.scene.basePose.pos
+    holder.rotation.y = Math.atan2(cp.x - feet.x, cp.z - feet.z)
+  }
+  holder.add(inner)
   threeScene.add(holder)
+  const h = def.height || p.nun.height
   return {
     def,
     holder,
-    inner: built.group,
-    mats: built.materials,
-    aim: feet.clone().add(new THREE.Vector3(0, p.nun.height * 0.65, 0)),
+    inner,
+    mats,
+    umats,
+    feetY: feet.y,
+    phase: i * 1.7,
+    aim: feet.clone().add(new THREE.Vector3(0, ghost ? h * 0.6 : p.nun.height * 0.65, 0)),
     head: feet.clone().add(new THREE.Vector3(0, p.nun.headHeight + 0.18, 0)),
     focus: 0,
     inBeam: false,
@@ -105,24 +143,43 @@ const nuns = suore.map((def) => {
     glow: 0,
   }
 })
+const NUNS = nuns.length // 6 con i modelli finali (anche il segnaposto ne ha 6)
 
-// --- Santa Chiara (4a figura, sempre visibile, non rivelabile con la torcia) ---
+// --- Santa Chiara (figura sempre visibile, non rivelabile con la torcia) ---
 const sc = (() => {
   const d = santaChiara
-  const feet = new THREE.Vector3(...d.position)
-  const built = buildSantaChiara(d)
+  const ghost = FINAL ? ex.ghosts?.get('santa_chiara') : null
+  const feet = new THREE.Vector3(...(FINAL ? d.position : d.placeholderPosition))
   const holder = new THREE.Group()
   holder.position.copy(feet)
-  holder.add(built.group, built.halo, built.light)
-  const cp = props.scene.basePose.pos
-  holder.rotation.y = Math.atan2(cp.x - feet.x, cp.z - feet.z)
+  let built = null
+  let inner
+  let umats = null
+  if (ghost) {
+    inner = ghost.node
+    umats = ghost.mats
+    holder.rotation.y = rad(d.rotY ?? 180)
+    // aureola e raggi: i punti fuori da questo raggio (nel piano della figura) pulsano
+    for (const m of umats) {
+      m.uniforms.uHaloC.value.set(0, d.haloCenterY, 0)
+      m.uniforms.uHaloR.value.set(d.haloInnerR, 0)
+    }
+    holder.add(inner)
+  } else {
+    built = buildSantaChiara(d)
+    inner = built.group
+    holder.add(built.group, built.halo, built.light)
+    const cp = props.scene.basePose.pos
+    holder.rotation.y = Math.atan2(cp.x - feet.x, cp.z - feet.z)
+  }
   threeScene.add(holder)
   return {
     holder,
-    inner: built.group,
-    mats: built.materials,
-    haloMat: built.haloMat,
-    light: built.light,
+    inner,
+    mats: built ? built.materials : [],
+    umats,
+    haloMat: built?.haloMat || { opacity: 0 },
+    light: built?.light || { intensity: 0, dispose() {} },
     glow: d.idleLevel,
     feet,
   }
@@ -164,6 +221,7 @@ async function loadScModel() {
   sc.holder.add(c)
 }
 async function loadModels() {
+  if (FINAL) return // i modelli finali sono gia' nella stanza
   loadScModel()
   await Promise.all(
     nuns.map(async (n) => {
@@ -277,8 +335,10 @@ function walkStep(dt, yawView) {
   readout.pos = `x ${px.toFixed(1)}  z ${pz.toFixed(1)}`
 }
 
-function frame(dt) {
+let tNow = 0
+function frame(dt, time) {
   dt = Math.min(dt, 0.1)
+  tNow = time ?? tNow + dt
 
   // orientamento: smorzamento, yaw per la via piu' breve. Dopo un ricentro parte lento e poi accelera (~recenterSeconds)
   let damp = p.damp
@@ -296,11 +356,24 @@ function frame(dt) {
   // la posa (con il dondolio) la imposta scene.update: qui si sposta sul piano XZ; quota fissa (+ ondeggiamento)
   camera.position.x += px - startPos.x
   camera.position.z += pz - startPos.z
+  if (eyeTable) camera.position.y += eyeAt(pz, startPos.y) - startPos.y
   if (!reduce) camera.position.y += Math.sin(bobPhase) * p.bobAmount * bobAmp
   camera.rotation.set(basePitch + pitch, baseYaw + yaw, 0, 'YXZ')
   camera.updateMatrixWorld(true)
   camera.getWorldDirection(fwd)
   camera.getWorldPosition(camPos)
+
+  // lanterna a punti: cono attorno alla direzione della camera (i materiali condividono questi uniformi)
+  if (FINAL) {
+    beamUniforms.uCamPos.value.copy(camPos)
+    beamUniforms.uDir.value.copy(fwd)
+    setBeam(p.beamAngleDeg, p.beam.softness, p.beam.maxDist)
+    for (const m of ex.roomMats || []) {
+      m.uniforms.uBase.value = pt.base
+      m.uniforms.uGain.value = p.beam.gain
+      m.uniforms.uSize.value = pt.size
+    }
+  }
 
   // torcia (parametri live dal pannello)
   const fl = p.flashlight
@@ -316,7 +389,10 @@ function frame(dt) {
   for (const n of nuns) {
     tmpV.copy(n.aim).sub(camPos)
     const dist = tmpV.length()
-    n.inBeam = dist < p.maxDistance && dist > 0.01 && Math.acos(clamp(fwd.dot(tmpV) / dist, -1, 1)) < beam
+    // la figura ha una sua larghezza: tolleranza angolare ~0,35 m alla distanza
+    const tol = FINAL ? 0.35 / Math.max(dist, 0.5) : 0
+    const reach = FINAL ? p.beam.maxDist : p.maxDistance
+    n.inBeam = dist < reach && dist > 0.01 && Math.acos(clamp(fwd.dot(tmpV) / dist, -1, 1)) < beam + tol
     if (!n.revealed) {
       n.focus = n.inBeam ? n.focus + dt : Math.max(0, n.focus - dt * p.focusDecay)
       if (n.focus >= p.revealSeconds) reveal(n)
@@ -327,6 +403,18 @@ function frame(dt) {
     for (const mt of n.mats) {
       mt.emissive.set(p.glowColor)
       mt.emissiveIntensity = n.glow * p.glowIntensity
+    }
+    if (n.umats) {
+      // fantasma a punti: invisibile finche' non e' nel fascio; mentre lo tieni sopra si accende, poi resta tenue
+      const fb = n.revealed ? 0 : clamp(n.focus / Math.max(0.1, p.revealSeconds), 0, 1) * p.ghost.focusBoost
+      const base = p.ghost.hidden + n.glow * p.ghost.glowLit + fb
+      for (const m of n.umats) {
+        m.uniforms.uBase.value = base
+        m.uniforms.uGain.value = p.beam.gain
+        m.uniforms.uSize.value = pt.ghostSize
+      }
+      // leggera fluttuazione (LEGGIMI-modellatore)
+      n.holder.position.y = n.feetY + (reduce ? 0.08 : 0.08 * Math.sin(tNow * 1.5 + n.phase) + 0.08)
     }
   }
   santaChiaraStep(dt)
@@ -368,8 +456,37 @@ function santaChiaraStep(dt) {
   }
   sc.haloMat.opacity = Math.min(1, sc.glow)
   sc.light.intensity = sc.glow * d.lightIntensity
+  if (sc.umats) {
+    // punti: luminosita' di base sempre accesa che sale a 1 quando si arriva; aureola e raggi pulsano (di piu' mentre parla)
+    const s = p.santa
+    const k = clamp((sc.glow - d.idleLevel) / Math.max(0.01, 1 - d.idleLevel), 0, 1)
+    const amp = scSpeaking ? s.pulseSpeaking : s.pulseIdle * (0.6 + 0.4 * k)
+    const pulse = reduce ? 0.5 * amp : (0.5 + 0.5 * Math.sin(tNow * s.pulseSpeed)) * amp
+    for (const m of sc.umats) {
+      m.uniforms.uBase.value = s.base + (1 - s.base) * k
+      m.uniforms.uPulse.value = pulse
+      m.uniforms.uSize.value = pt.santaSize
+    }
+    if (!reduce) sc.holder.position.y = sc.feet.y + s.float * Math.sin(tNow * 1.1)
+  }
 }
 const offFrame = props.scene.onFrame(frame)
+// solo ?debug: ganci per le prove (posizione, sguardo, suore)
+if (debug)
+  window.__s3 = {
+    nuns,
+    sc,
+    teleport(x, z) {
+      px = clamp(x, walkBox.minX, walkBox.maxX)
+      pz = clamp(z, walkBox.minZ, walkBox.maxZ)
+    },
+    look(y, pt) {
+      yaw = tYaw = y
+      pitch = tPitch = pt
+    },
+    p,
+    pt,
+  }
 
 // vignettatura al centro: il raggio chiaro corrisponde all'ampiezza del fascio
 function updateVignette() {
@@ -381,7 +498,7 @@ function updateVignette() {
   const key = r.toFixed(0) + '|' + vg.toFixed(2)
   if (key === lastVigKey) return
   lastVigKey = key
-  el.style.background = `radial-gradient(circle at 50% 50%, rgba(255,226,184,${(0.05 * vg).toFixed(3)}) 0, rgba(255,226,184,0) ${(r * 0.9).toFixed(0)}px, rgba(0,0,6,${(0.55 * vg).toFixed(3)}) ${(r * 3).toFixed(0)}px, rgba(0,0,6,${(0.8 * vg).toFixed(3)}) 100%)`
+  el.style.background = `radial-gradient(circle at 50% 50%, rgba(255,255,255,${(0.05 * vg).toFixed(3)}) 0, rgba(255,255,255,0) ${(r * 0.9).toFixed(0)}px, rgba(0,0,6,${(0.55 * vg).toFixed(3)}) ${(r * 3).toFixed(0)}px, rgba(0,0,6,${(0.8 * vg).toFixed(3)}) 100%)`
 }
 
 // --- input ---
@@ -460,9 +577,24 @@ watch(
     folder.addBinding(sp, 'speakDistance', { label: 'Distanza parlata S. Chiara (m)', min: 1, max: 12, step: 0.5 })
     folder.addBinding(p, 'gyroSensitivity', { label: 'Sensibilità', min: 0.2, max: 3, step: 0.05 })
     folder.addBinding(p, 'beamAngleDeg', { label: 'Angolo fascio (°)', min: 5, max: 40, step: 0.5 })
-    folder.addBinding(p.flashlight, 'intensity', { label: 'Intensità torcia', min: 0, max: 200, step: 1 })
+    if (FINAL) {
+      const lf = folder.addFolder({ title: 'Lanterna a punti' })
+      lf.addBinding(pt, 'base', { label: 'Livello al buio (aula)', min: 0, max: 0.5, step: 0.005 })
+      lf.addBinding(p.beam, 'gain', { label: 'Forza fascio', min: 0, max: 6, step: 0.05 })
+      lf.addBinding(p.beam, 'softness', { label: 'Bordo sfumato', min: 0, max: 0.95, step: 0.01 })
+      lf.addBinding(p.beam, 'maxDist', { label: 'Portata (m)', min: 3, max: 30, step: 0.5 })
+      lf.addBinding(pt, 'size', { label: 'Dimensione punti (m)', min: 0.005, max: 0.06, step: 0.001 })
+      lf.addBinding(pt, 'ghostSize', { label: 'Dimensione punti suore (m)', min: 0.005, max: 0.04, step: 0.001 })
+      lf.addBinding(p.ghost, 'hidden', { label: 'Suore al buio', min: 0, max: 0.3, step: 0.005 })
+      lf.addBinding(p.ghost, 'glowLit', { label: 'Suore illuminate', min: 0, max: 2, step: 0.02 })
+      lf.addBinding(p.santa, 'base', { label: 'Santa Chiara (base)', min: 0, max: 1, step: 0.02 })
+      lf.addBinding(p.santa, 'pulseIdle', { label: 'Alone: pulsazione', min: 0, max: 1, step: 0.02 })
+      lf.addBinding(p.santa, 'pulseSpeaking', { label: 'Alone: mentre parla', min: 0, max: 1.5, step: 0.02 })
+    } else {
+      folder.addBinding(p.flashlight, 'intensity', { label: 'Intensità torcia', min: 0, max: 200, step: 1 })
+    }
     folder.addBinding(p, 'revealSeconds', { label: 'Tempo rivelazione (s)', min: 0.2, max: 6, step: 0.1 })
-    folder.addBinding(readout, 'found', { label: 'Trovate', readonly: true, min: 0, max: 3, format: (v) => String(v) })
+    folder.addBinding(readout, 'found', { label: 'Trovate', readonly: true, min: 0, max: NUNS, format: (v) => String(v) })
     folder.addBinding(readout, 'pos', { label: 'Posizione', readonly: true })
     folder.addButton({ title: 'Rivela tutte' }).on('click', () => nuns.forEach(reveal))
     folder.addButton({ title: 'Teletrasporta davanti a Santa Chiara' }).on('click', teleportToSanta)

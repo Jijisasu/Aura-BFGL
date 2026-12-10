@@ -33,7 +33,7 @@ const speed = ref(0) // stadio 2, fase B: velocita' 0..1
 const waiting = computed(() => ['fine-stadio1', 'stadio2-attesa'].includes(phase.value))
 // stadio 3: 'stadio3' (si cammina e si cercano le suore) e 'santa-chiara' (raggiunta: si puo' continuare a esplorare)
 const inStage3 = computed(() => phase.value === 'stadio3' || phase.value === 'santa-chiara')
-const found = ref(0) // stadio 3: suore trovate 0..3
+const found = ref(0) // stadio 3: suore trovate 0..6
 const inStage2 = computed(() => phase.value.includes('stadio2'))
 const onSync = computed(() => !started.value && ['ingresso', 'intro', 'stadio1'].includes(phase.value))
 
@@ -163,7 +163,7 @@ net.on('seen', (m) => {
 })
 net.on('found', (m) => {
   const v = Number(m.count)
-  if (Number.isFinite(v)) found.value = Math.min(3, Math.max(0, Math.round(v)))
+  if (Number.isFinite(v)) found.value = Math.min(6, Math.max(0, Math.round(v)))
 })
 net.on('speed', (m) => {
   const v = Number(m.value)
@@ -518,7 +518,7 @@ onBeforeUnmount(() => {
         <p class="sub">il telefono è la lanterna</p>
         <p v-if="hint" class="note">{{ hint }}</p>
         <div class="dots" aria-label="Suore trovate">
-          <i v-for="n in 3" :key="n" :class="{ on: found >= n }"></i>
+          <i v-for="n in 6" :key="n" :class="{ on: found >= n }"></i>
         </div>
         <div
           class="lookzone"
