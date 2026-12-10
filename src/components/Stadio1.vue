@@ -1,6 +1,7 @@
 <script setup>
 import { onMounted, onBeforeUnmount, ref, watch } from 'vue'
 import PairCard from './PairCard.vue'
+import LevelBadge from './LevelBadge.vue'
 import { createAulaScene } from '../aula/scene.js'
 import { aulaConfig } from '../aula/config.js'
 import { createFogLayer } from '../fogLayer.js'
@@ -9,6 +10,8 @@ import { tuning as tuning2 } from '../content/stadio2.js'
 
 // Stadio 1 (display): l'aula 3D e' dietro alla nebbia. Il soffio dal telefono ({t:"mic", level})
 // fa avanzare un progresso 0..1 che non scende mai e guida camera, testi e nebbia.
+// FASE 01 (ingresso): finche' il telefono non preme INIZIA ({t:'inizia'}) si vedono logo, QR e "Scansiona per entrare"
+// e il soffio viene ignorato. Con ?debug&scena=aula si parte subito.
 const props = defineProps({ net: Object, code: String })
 // 'done': lo stadio e' finito e la nebbia e' fitta da un po': il genitore passa allo stadio 2
 const emit = defineEmits(['done'])
@@ -26,6 +29,8 @@ const aulaEl = ref(null)
 const fogEl = ref(null)
 const veil = ref(null)
 const slide = ref(null)
+const barEl = ref(null)
+const started = ref(skipPairing) // il telefono ha premuto INIZIA
 const paneHost = ref(null)
 const text = ref('')
 const isTitle = ref(false)
@@ -70,6 +75,7 @@ let last = 0
 let sentAt = 0
 let sentProgress = -1
 let offMic = null
+let offInizia = null
 let unmounted = false
 
 const smooth = (x) => {
@@ -88,6 +94,10 @@ function sendProgress(force = false) {
 
 // Allinea il telefono allo stato corrente (nuovo telefono o riconnessione)
 function sendState() {
+  if (!started.value) {
+    props.net.send({ t: 'phase', phase: 'ingresso' })
+    return
+  }
   if (ended) {
     props.net.send({ t: 'phase', phase: 'fine-stadio1' })
     props.net.send({ t: 'hint', text: 'Non serve più soffiare. Guarda lo schermo' })
@@ -195,7 +205,7 @@ function frame(now) {
   // poi sale fino al massimo poco sopra la soglia
   const range = Math.max(0.05, (1 - params.threshold) * 0.4)
   const over = mic - params.threshold
-  const s = ended ? 0 : held ? 1 : over > 0 ? Math.min(1, 0.5 + (0.5 * over) / range) : 0
+  const s = ended || !started.value ? 0 : held ? 1 : over > 0 ? Math.min(1, 0.5 + (0.5 * over) / range) : 0
 
   // avanzamento cumulativo: non scende mai
   if (s > 0) {
@@ -225,6 +235,7 @@ function frame(now) {
     }
   }
 
+  if (barEl.value) barEl.value.style.transform = `scaleY(${progress.toFixed(4)})`
   sendProgress()
   readout.level = level
   readout.progress = progress
@@ -246,7 +257,10 @@ async function setupPane() {
   pane.addBinding(readout, 'level', { label: 'Livello', readonly: true, view: 'graph', min: 0, max: 1, interval: 100 })
   const blow = pane.addButton({ title: 'Tieni premuto per soffiare' })
   blow.element.style.touchAction = 'none'
-  blow.element.addEventListener('pointerdown', () => (held = true))
+  blow.element.addEventListener('pointerdown', () => {
+    held = true
+    started.value = true
+  })
   pane.addButton({ title: 'Salta alla fine' }).on('click', () => (progress = 1))
   pane.addButton({ title: 'Ricomincia stadio' }).on('click', restart)
   const f2 = pane.addFolder({ title: 'Stadio 2' })
@@ -261,6 +275,10 @@ const release = () => (held = false)
 onMounted(() => {
   scene = createAulaScene(aulaEl.value, { reduceMotion: reduce })
   fogLayer = createFogLayer(fogEl.value, params)
+  offInizia = props.net.on('inizia', () => {
+    started.value = true
+    sendState() // anche se era gia' partito (telefono ricaricato): riallinea il telefono
+  })
   offMic = props.net.on('mic', (m) => {
     const v = Number(m.level)
     micLevel = Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : 0
@@ -277,6 +295,7 @@ onBeforeUnmount(() => {
   unmounted = true
   cancelAnimationFrame(raf)
   offMic?.()
+  offInizia?.()
   window.removeEventListener('pointerup', release)
   window.removeEventListener('pointercancel', release)
   pane?.dispose()
@@ -295,15 +314,22 @@ onBeforeUnmount(() => {
     <div ref="veil" class="layer veil"></div>
     <div ref="fogEl" class="layer"></div>
 
+    <!-- FASE 02: badge del livello e barra di avanzamento verticale (cumulativa) sul bordo sinistro -->
+    <template v-if="started">
+      <LevelBadge tone="light">Livello 01 · Superficie</LevelBadge>
+      <div class="vbar" aria-hidden="true"><i ref="barEl"></i></div>
+    </template>
+
     <div class="center">
       <div ref="slide" class="slide" :class="{ title: isTitle }" aria-live="polite">
         <p>{{ text }}</p>
       </div>
     </div>
 
-    <!-- Nessun telefono: QR e codice -->
-    <PairCard v-if="!peer && !skipPairing" :code="code" :ever-paired="everPaired" />
-    <p v-else-if="!blown" class="hint">Soffia nel telefono</p>
+    <!-- FASE 01: logo, QR e "Scansiona per entrare"; a telefono collegato "Premi INIZIA". Dopo: QR solo se il telefono si scollega -->
+    <PairCard v-if="!started && !skipPairing" entry :code="code" :connected="peer" :ever-paired="everPaired" />
+    <PairCard v-else-if="!peer && !skipPairing" :code="code" :ever-paired="everPaired" />
+    <p v-else-if="!blown" class="hint">Soffia nel microfono</p>
 
     <div v-if="debug" ref="paneHost" class="pane"></div>
   </div>
@@ -341,17 +367,14 @@ onBeforeUnmount(() => {
   text-align: center;
   will-change: opacity, transform;
 }
-/* velo scuro morbido dietro al testo per la leggibilita' */
-.slide::before {
-  content: '';
-  position: absolute;
-  inset: -4rem -5rem;
-  z-index: -1;
-  background: radial-gradient(ellipse at center, rgba(14, 10, 7, 0.62) 0%, rgba(14, 10, 7, 0.4) 45%, rgba(14, 10, 7, 0) 72%);
-}
+/* frammenti di testo in un riquadro al centro */
 .slide p {
   margin: 0;
-  font-family: Georgia, 'Iowan Old Style', 'Palatino Linotype', 'Times New Roman', serif;
+  padding: 1.6rem 2.2rem;
+  background: rgba(14, 10, 7, 0.58);
+  border: 1px solid rgba(247, 240, 228, 0.35);
+  border-radius: 6px;
+  font-family: var(--font-serif);
   font-size: clamp(1.15rem, 2.1vw, 1.7rem);
   line-height: 1.6;
   letter-spacing: 0.01em;
@@ -363,10 +386,31 @@ onBeforeUnmount(() => {
   max-width: 60rem;
 }
 .slide.title p {
+  padding: 0;
+  background: none;
+  border: 0;
   font-size: clamp(2.6rem, 8vw, 6rem);
-  font-weight: 300;
   line-height: 1.15;
   letter-spacing: 0.04em;
+}
+.vbar {
+  position: absolute;
+  left: 28px;
+  top: 18%;
+  bottom: 18%;
+  width: 6px;
+  overflow: hidden;
+  background: rgba(47, 57, 67, 0.2);
+  border-radius: 3px;
+  pointer-events: none;
+}
+.vbar i {
+  position: absolute;
+  inset: 0;
+  background: #2f3943;
+  border-radius: 3px;
+  transform: scaleY(0);
+  transform-origin: bottom;
 }
 .hint {
   position: absolute;
@@ -376,8 +420,10 @@ onBeforeUnmount(() => {
   margin: 0;
   transform: translateY(-50%);
   text-align: center;
-  font-size: clamp(18px, 3vw, 28px);
-  letter-spacing: 0.04em;
+  font-family: var(--font-ui);
+  font-size: clamp(14px, 1.8vw, 20px);
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
   color: #2f3943;
   text-shadow: 0 0 12px rgba(255, 255, 255, 0.7);
   pointer-events: none;

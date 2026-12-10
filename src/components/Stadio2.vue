@@ -2,6 +2,7 @@
 import { onMounted, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import * as THREE from 'three'
 import PairCard from './PairCard.vue'
+import LevelBadge from './LevelBadge.vue'
 import Stadio3 from './Stadio3.vue'
 import { createAulaScene } from '../aula/scene.js'
 import { loadGlb } from '../aula/loadRoom.js'
@@ -9,6 +10,7 @@ import { createDrum, STEP } from '../aula/drum.js'
 import { disposeObject } from '../aula/scene.js'
 import { createFogLayer } from '../fogLayer.js'
 import { captions, tuning } from '../content/stadio2.js'
+import { chiusura } from '../content/stadio3.js'
 
 // Stadio 2 (display): seconda aula (stessa camera dello stadio 1), nebbia che si dirada da sola, poi un cilindro
 // con 3 scomparti che si fa girare con gli swipe dal telefono.
@@ -16,7 +18,11 @@ import { captions, tuning } from '../content/stadio2.js'
 //   Fase B "piu' veloce": girando veloce a lungo scende la notte (le luci della stanza si spengono, tutto vira al blu);
 //   a notte piena: un secondo di buio, poi la stanza e il cilindro vengono sostituiti dalla terza stanza, di notte.
 // ?debug&stadio=3 parte direttamente dalla terza stanza (?stadio=4 e' un alias di 3).
+// FASE 05 (chiusura): quando Stadio3 emette 'chiusura' (Santa Chiara ha finito di parlare + pausa) parte la
+// "risalita luminosa": la camera sale e si inclina verso l'alto mentre la scena sfuma nella nebbia bianca. Si invia
+// phase 'fine' al telefono e, a risalita finita, si emette 'fine' (DisplayView resetta l'installazione).
 const props = defineProps({ net: Object, code: String, stopAt: Number, direct3: Boolean })
+const emit = defineEmits(['fine'])
 
 const query = new URLSearchParams(location.search)
 const debug = query.has('debug')
@@ -29,6 +35,9 @@ const veil = ref(null)
 const capEl = ref(null)
 const blackEl = ref(null)
 const vignetteEl = ref(null)
+const riseEl = ref(null)
+const seenShown = ref(0) // scomparti visti (contatore e pallini sul display)
+const counterOn = ref(false)
 const paneHost = ref(null)
 const captionText = ref('')
 const peer = props.net.peer
@@ -155,6 +164,19 @@ function enterPhaseB() {
   sendState()
 }
 
+// Salta la scoperta degli scomparti e va dritto alla fase B (veloce). Dal telefono: {t:'skip'} (solo dopo la 1a storia
+// vista); dal pannello debug: force.
+function skipToB(force = false) {
+  if (!active || mode !== 'play' || phase === 'B') return
+  if (!force && seenCount < 1) return
+  seen.fill(true)
+  seenCount = 3
+  seenShown.value = 3
+  phaseBT = -1
+  props.net.send({ t: 'seen', count: 3 })
+  enterPhaseB()
+}
+
 // --- Notte: le luci scendono, tutto vira al blu (reversibile: si ripristina dai valori originali) ---
 const NAVY_BG = new THREE.Color(0x05070f)
 const NIGHT_HEMI_SKY = new THREE.Color(0x1b2a55)
@@ -248,6 +270,7 @@ async function swapToNight() {
   scene.swapRoom(room, 3)
   setupMoonRoom()
   mode = 'night3'
+  counterOn.value = false
   finita.value = true
   stage3.value = true
   if (capEl.value) capEl.value.style.opacity = '0'
@@ -259,6 +282,7 @@ async function swapToNight() {
 function startHold() {
   if (mode !== 'play') return
   mode = 'hold'
+  counterOn.value = false
   roomPromise = scene.prepareRoom(3)
   holdT = 0
   night = 1
@@ -298,6 +322,7 @@ function logic(dt, now) {
       if (dwellT >= p.dwell && !seen[idx]) {
         seen[idx] = true
         seenCount = seen.filter(Boolean).length
+        seenShown.value = seenCount
         props.net.send({ t: 'seen', count: seenCount })
         if (seenCount === 3) phaseBT = p.phaseBDelay
       }
@@ -384,12 +409,55 @@ function fogStep(dt, now) {
     fogEl.value.style.transition = 'opacity 0.5s linear'
     fogEl.value.style.opacity = '0'
     if (veil.value) veil.value.style.display = 'none'
+    const old = fogLayer
     setTimeout(() => {
-      fogLayer?.dispose()
-      fogLayer = null
+      old?.dispose()
+      if (fogLayer === old) fogLayer = null
     }, 600)
     active = true
+    counterOn.value = true
     sendState()
+  }
+}
+
+// --- FASE 05: risalita luminosa ---
+let riseT = -1
+let riseDone = false
+let offRiseHook = null
+
+function startRise() {
+  if (riseT >= 0 || unmounted || !scene) return
+  riseT = 0
+  const net = props.net
+  net.send({ t: 'phase', phase: 'fine' })
+  net.send({ t: 'hint', text: 'Grazie per la visita' })
+  net.send({ t: 'vibrate', pattern: [200, 80, 200] })
+  counterOn.value = false
+  // nuovo strato di nebbia (quello della transizione e' stato eliminato), che parte invisibile e sale con la risalita
+  if (fogEl.value) {
+    fogEl.value.style.transition = 'none'
+    fogEl.value.style.display = ''
+    fogEl.value.style.opacity = '0'
+  }
+  if (!fogLayer) fogLayer = createFogLayer(fogEl.value, fogParams)
+  // gancio registrato dopo quello di Stadio3: gira dopo di lui e sovrappone salita e inclinazione alla posa
+  offRiseHook = scene.onFrame(() => {
+    const k = smooth(riseT / chiusura.riseSeconds)
+    scene.camera.position.y += chiusura.lift * k
+    scene.camera.rotation.x += chiusura.tilt * k * (reduce ? 0.4 : 1)
+  })
+}
+
+function riseStep(dt, now) {
+  if (riseT < 0) return
+  riseT += dt
+  const T = chiusura.riseSeconds
+  fogLayer?.update(dt, now / 1000, 0, false)
+  if (fogEl.value) fogEl.value.style.opacity = smooth((riseT / T) * 1.4).toFixed(3)
+  if (riseEl.value) riseEl.value.style.opacity = smooth((riseT - T * 0.3) / (T * 0.7)).toFixed(3)
+  if (!riseDone && riseT >= T + chiusura.holdWhite) {
+    riseDone = true
+    emit('fine')
   }
 }
 
@@ -410,6 +478,7 @@ function frame(now) {
   endingStep(dt)
   scene?.update(dt, now / 1000, 1, props.stopAt ?? 0.5)
   fogStep(dt, now)
+  riseStep(dt, now)
 }
 
 // --- Costruzione del cilindro davanti alla camera ---
@@ -480,21 +549,10 @@ async function setupPane() {
   f.addBinding(readout, 'omega', { label: 'Velocità', readonly: true, view: 'graph', min: -20, max: 20, interval: 100 })
   f.addBinding(readout, 'night', { label: 'Notte', readonly: true, min: 0, max: 1, format: (v) => v.toFixed(2) })
   f.addBinding(readout, 'seen', { label: 'Visti', readonly: true, min: 0, max: 3, format: (v) => String(v) })
-  f.addButton({ title: 'Salta alla fase B' }).on('click', () => {
-    if (!active || mode !== 'play' || phase === 'B') return
-    seen.fill(true)
-    seenCount = 3
-    props.net.send({ t: 'seen', count: 3 })
-    enterPhaseB()
-  })
+  f.addButton({ title: 'Salta alla fase B' }).on('click', () => skipToB(true))
   f.addButton({ title: 'Salta alla notte' }).on('click', () => {
     if (!active || mode !== 'play') return
-    if (phase === 'A') {
-      seen.fill(true)
-      seenCount = 3
-      props.net.send({ t: 'seen', count: 3 })
-      enterPhaseB()
-    }
+    skipToB(true)
     startHold()
   })
   const ph = f.addFolder({ title: 'Telefono finto' })
@@ -504,7 +562,7 @@ async function setupPane() {
 onMounted(() => {
   scene = createAulaScene(aulaEl.value, { reduceMotion: reduce, variant: props.direct3 ? 3 : 2, stopFraction: props.stopAt })
   sceneRef.value = scene
-  offs = [props.net.on('swipe', onSwipe), props.net.on('drag', onDrag)]
+  offs = [props.net.on('swipe', onSwipe), props.net.on('drag', onDrag), props.net.on('skip', () => skipToB())]
   if (debug) window.addEventListener('keydown', onKey)
   if (props.direct3) {
     fogDone = true
@@ -526,6 +584,7 @@ onBeforeUnmount(() => {
   unmounted = true
   cancelAnimationFrame(raf)
   offs.forEach((off) => off())
+  offRiseHook?.()
   window.removeEventListener('keydown', onKey)
   pane?.dispose()
   pane = null
@@ -550,7 +609,18 @@ onBeforeUnmount(() => {
     </div>
 
     <div ref="vignetteEl" class="layer vignette"></div>
-    <Stadio3 v-if="stage3 && sceneRef" :net="net" :scene="sceneRef" :pane="paneRef" />
+    <Stadio3 v-if="stage3 && sceneRef" :net="net" :scene="sceneRef" :pane="paneRef" @chiusura="startRise" />
+
+    <!-- badge del livello (2 = sottosuolo, 3 = eco) e, a destra, contatore dei giri -->
+    <LevelBadge tone="dark">{{ stage3 ? "Livello 03 · L'Eco" : 'Livello 02 · Sottosuolo' }}</LevelBadge>
+    <div v-if="counterOn" class="counter" aria-live="polite">
+      <span class="giro">Giro {{ Math.min(3, seenShown + 1) }} / 3</span>
+      <span class="dots" aria-hidden="true">
+        <i v-for="n in 3" :key="n" :class="{ on: seenShown >= n }"></i>
+      </span>
+    </div>
+
+    <div ref="riseEl" class="layer rise"></div>
     <div ref="blackEl" class="layer black"></div>
 
     <PairCard v-if="!peer && !skipPairing && !finita" :code="code" :ever-paired="everPaired" />
@@ -580,6 +650,47 @@ onBeforeUnmount(() => {
   opacity: 0;
   pointer-events: none;
 }
+.rise {
+  background: rgb(240, 243, 247); /* nebbia bianca della chiusura */
+  opacity: 0;
+  pointer-events: none;
+}
+.counter {
+  position: absolute;
+  right: 28px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 20px;
+  color: #f4efe6;
+  background: rgba(14, 10, 7, 0.5);
+  border: 1.5px solid rgba(244, 239, 230, 0.6);
+  border-radius: 14px;
+  pointer-events: none;
+}
+.giro {
+  font-size: clamp(12px, 1.2vw, 16px);
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+.dots {
+  display: flex;
+  gap: 10px;
+}
+.dots i {
+  width: 14px;
+  height: 14px;
+  border: 1.5px solid #f4efe6;
+  border-radius: 50%;
+  transition: background 0.4s;
+}
+.dots i.on {
+  background: #f4efe6;
+}
 .black {
   background: #000;
   opacity: 0;
@@ -602,16 +713,14 @@ onBeforeUnmount(() => {
   text-align: center;
   will-change: opacity, transform;
 }
-.caption::before {
-  content: '';
-  position: absolute;
-  inset: -3rem -5rem;
-  z-index: -1;
-  background: radial-gradient(ellipse at center, rgba(14, 10, 7, 0.62) 0%, rgba(14, 10, 7, 0.4) 45%, rgba(14, 10, 7, 0) 72%);
-}
+/* sottotitoli: riquadro in basso al centro */
 .caption p {
   margin: 0;
-  font-family: Georgia, 'Iowan Old Style', 'Palatino Linotype', 'Times New Roman', serif;
+  padding: 1.1rem 1.8rem;
+  background: rgba(14, 10, 7, 0.58);
+  border: 1px solid rgba(247, 240, 228, 0.35);
+  border-radius: 6px;
+  font-family: var(--font-serif);
   font-size: clamp(1.15rem, 2.1vw, 1.7rem);
   line-height: 1.6;
   letter-spacing: 0.01em;

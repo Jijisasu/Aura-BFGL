@@ -1,13 +1,15 @@
 // Telefono finto da riga di comando: fa da telefono per provare l'intera storia senza telefono vero.
 //   node scripts/telefono-finto.mjs <host> <CODICE>
 // <host>: es. localhost:8787 (ws), ws://localhost:8787, wss://mio-worker.workers.dev (o solo il nome host: wss).
-// Stadio 1: soffia (mic 0.8, 20/s). Stadio 2 fase A: swipe lenti singoli (v 1.2 ogni 4 s) finche' i 3 scomparti sono visti.
+// All'ingresso (phase 'ingresso') invia {t:'inizia'} come il tasto INIZIA del telefono vero (ripetuto ogni secondo finche' lo
+// schermo non passa a 'stadio1'). Stadio 1: soffia (mic 0.8, 20/s). Stadio 2 fase A: swipe lenti singoli (v 1.2 ogni 4 s) finche' i 3 scomparti sono visti.
 // Fase B: dito frenetico: colpi di ~250 ms con drag dx=+35 a 30/s, rilascio swipe v 2.5, pausa 80 ms, e da capo.
 // Stadio 3: prima spazza lo sguardo (look) con yaw da -pi a +pi e ritorno a 0,25 rad/s, pitch fisso -0,1, 30 messaggi/s
 // (il fascio di 14 gradi resta su ogni suora per ~1,9 s > 1,5 s di rivelazione) per al massimo ~25 s o finche' ne ha
 // trovate >= 2. Poi invia {t:'recenter'} e look yaw 0 / pitch 0, e cammina in avanti ({t:'move', x:0, y:1}, 20/s) verso
 // Santa Chiara finche' non arriva la fase 'santa-chiara' (ne stampa il tempo). Allora rilascia il joystick
-// ({t:'move', x:0, y:0}), aspetta 6 s ed esce con 0. Esce con 1 dopo 200 s.
+// ({t:'move', x:0, y:0}) e aspetta la fase 'fine' (chiusura: Santa Chiara finisce di parlare, ~4 s, risalita luminosa ~7 s):
+// ricevuta quella esce con 0. Esce con 1 dopo 240 s.
 // Serve Node 24 (WebSocket globale).
 
 const argv = process.argv.slice(2)
@@ -25,7 +27,7 @@ const url = `${base.replace(/\/+$/, '')}/api/room/${code}/ws?role=phone`
 const t0 = Date.now()
 const log = (...a) => console.log(`[${((Date.now() - t0) / 1000).toFixed(1).padStart(6)}s]`, ...a)
 
-let phase = 'stadio1'
+let phase = 'ingresso'
 let seen = 0
 let found = 0
 let hint = ''
@@ -44,7 +46,12 @@ function done(code, msg) {
   } catch {}
   process.exit(code)
 }
-setTimeout(() => done(1, `TIMEOUT: 200 s senza arrivare alla fase santa-chiara (trovate: ${found}/3)`), 200_000)
+setTimeout(() => done(1, `TIMEOUT: 240 s senza arrivare alla fase fine (fase attuale: ${phase}, trovate: ${found}/3)`), 240_000)
+
+// --- Ingresso: il tasto INIZIA del telefono ---
+every(1000, () => {
+  if (phase === 'ingresso') send({ t: 'inizia' })
+})
 
 // --- Stadio 1: soffio ---
 every(50, () => {
@@ -156,8 +163,9 @@ function connect() {
       if (phase === 'santa-chiara') {
         s3 = 'done'
         send({ t: 'move', x: 0, y: 0 })
-        log(`fase santa-chiara dopo ${((Date.now() - t0) / 1000).toFixed(1)} s (trovate: ${found}/3): rilascio il joystick e attendo 6 s`)
-        setTimeout(() => done(0, 'OK: fase santa-chiara ricevuta e 6 s trascorsi'), 6_000)
+        log(`fase santa-chiara dopo ${((Date.now() - t0) / 1000).toFixed(1)} s (trovate: ${found}/3): rilascio il joystick e attendo la fase fine`)
+      } else if (phase === 'fine') {
+        done(0, `OK: fase fine ricevuta dopo ${((Date.now() - t0) / 1000).toFixed(1)} s`)
       }
     } else if (m.t === 'seen') seen = Number(m.count) || 0
     else if (m.t === 'found') found = Number(m.count) || 0

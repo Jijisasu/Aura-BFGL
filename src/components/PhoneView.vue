@@ -1,8 +1,9 @@
 <script setup>
-import { ref, computed, onBeforeUnmount } from 'vue'
+import { ref, reactive, computed, onBeforeUnmount } from 'vue'
 import { connect } from '../net.js'
 import { startMic } from '../mic.js'
 import { orientationToLook, wrapAngle } from '../orientation.js'
+import Logo from './Logo.vue'
 
 const props = defineProps({ code: String })
 
@@ -10,12 +11,21 @@ const debug = new URLSearchParams(window.location.search).has('debug')
 const net = connect(props.code, 'phone')
 const { status, peer } = net
 
-const started = ref(false)
+// FASE 05: sessione conclusa. Si ricorda nella sessione del browser: ricaricando la pagina del vecchio codice
+// non si rientra nell'esperienza.
+const endedKey = 'ended-' + props.code
+const ended = ref(sessionStorage.getItem(endedKey) === '1')
+if (ended.value) net.close()
+
+const started = ref(false) // INIZIA premuto e permessi concessi: l'esperienza e' partita
 const starting = ref(false)
 const error = ref('')
-const hint = ref('Soffia per andare avanti')
-// stadio1 | fine-stadio1 | stadio2-attesa | stadio2 | stadio3 | santa-chiara
-const phase = ref('stadio1')
+const hint = ref('')
+// ingresso | stadio1 | fine-stadio1 | stadio2-attesa | stadio2 | stadio3 | santa-chiara | fine
+const phase = ref('ingresso')
+// FASE 01: stato dei tre sensori dopo la richiesta dei permessi: idle | wait | ok | no
+const sensors = reactive({ mic: 'idle', touch: 'idle', gyro: 'idle' })
+const sensorLabel = { idle: 'In attesa', wait: '...', ok: 'OK', no: 'Non disponibile' }
 const seen = ref(0) // stadio 2: scomparti visti 0..3
 const speed = ref(0) // stadio 2, fase B: velocita' 0..1
 const waiting = computed(() => ['fine-stadio1', 'stadio2-attesa'].includes(phase.value))
@@ -23,7 +33,7 @@ const waiting = computed(() => ['fine-stadio1', 'stadio2-attesa'].includes(phase
 const inStage3 = computed(() => phase.value === 'stadio3' || phase.value === 'santa-chiara')
 const found = ref(0) // stadio 3: suore trovate 0..3
 const inStage2 = computed(() => phase.value.includes('stadio2'))
-const progress = ref(0) // avanzamento 0..1 inviato dal display
+const onSync = computed(() => !started.value && (phase.value === 'ingresso' || phase.value === 'stadio1'))
 let fake = false // debug: senza microfono
 const fakeLevel = ref(0)
 const shownLevel = ref(0)
@@ -58,18 +68,45 @@ function stopAll() {
   shownLevel.value = 0
 }
 
-// Gesto dell'utente: startMic crea/riattiva l'AudioContext in modo sincrono qui dentro
+// FASE 01 - INIZIA. Un solo gesto dell'utente chiede tutti i permessi: microfono (getUserMedia + AudioContext, creati in
+// modo sincrono qui dentro) e, su iOS, il giroscopio (DeviceOrientationEvent.requestPermission). Nessun await prima
+// delle due richieste. Il microfono e' obbligatorio; il giroscopio no (se manca resta il trascinamento nello stadio 3).
+const wait = (ms) => new Promise((r) => setTimeout(r, ms))
+
 async function onStart() {
   if (starting.value || started.value) return
   starting.value = true
   error.value = ''
+  sensors.mic = sensors.gyro = 'wait'
+  sensors.touch = navigator.maxTouchPoints > 0 || 'ontouchstart' in window ? 'ok' : 'no'
   try {
-    mic = await startMic()
-    if (phase.value !== 'stadio1') return stopAll()
+    const gyroReq = requestGyroPermission()
+    const micReq = startMic()
+    const [micRes, gyroRes] = await Promise.allSettled([micReq, gyroReq])
+
+    if (micRes.status === 'fulfilled') {
+      mic = micRes.value
+      sensors.mic = 'ok'
+    } else {
+      sensors.mic = 'no'
+      error.value = micRes.reason?.message || 'Microfono non disponibile.'
+    }
+
+    // giroscopio: dove non serve il permesso basta aspettare il primo evento (max ~1,2 s)
+    if (gyroRes.status === 'fulfilled' && gyroRes.value === 'granted') {
+      attachGyro(false)
+      for (let i = 0; i < 12 && !haveReading; i++) await wait(100)
+      sensors.gyro = haveReading ? 'ok' : 'no'
+    } else sensors.gyro = 'no'
+
+    if (!mic) return // microfono obbligatorio: resta la schermata con l'errore (e INIZIA per riprovare)
+    if (phase.value !== 'ingresso' && phase.value !== 'stadio1') return stopAll()
+    await wait(900) // il tempo di leggere l'esito dei sensori
     started.value = true
     startSending()
+    net.send({ t: 'inizia' })
   } catch (e) {
-    error.value = e.message || 'Microfono non disponibile.'
+    error.value = e?.message || 'Microfono non disponibile.'
   } finally {
     starting.value = false
   }
@@ -80,6 +117,7 @@ function startFake() {
   fake = true
   started.value = true
   startSending()
+  net.send({ t: 'inizia' })
 }
 
 net.on('hint', (m) => {
@@ -89,10 +127,6 @@ net.on('vibrate', (m) => {
   try {
     navigator.vibrate?.(m.pattern ?? 100)
   } catch {}
-})
-net.on('progress', (m) => {
-  const v = Number(m.value)
-  if (Number.isFinite(v)) progress.value = Math.min(1, Math.max(0, v))
 })
 net.on('seen', (m) => {
   const v = Number(m.count)
@@ -106,8 +140,23 @@ net.on('speed', (m) => {
   const v = Number(m.value)
   if (Number.isFinite(v)) speed.value = Math.min(1, Math.max(0, v))
 })
+// Fine sessione: schermata finale, tutto spento e niente riconnessione (il display riparte con un nuovo codice)
+function endSession() {
+  ended.value = true
+  try {
+    sessionStorage.setItem(endedKey, '1')
+  } catch {}
+  clearInterval(stickTimer)
+  stopGyro()
+  stopAll()
+  net.close()
+}
+
 net.on('phase', (m) => {
+  if (ended.value) return
   phase.value = m.phase
+  if (m.phase === 'fine') return endSession()
+  if (m.phase === 'stadio3') needRef = true // il riferimento del giroscopio si prende all'inizio dello stadio 3
   if (m.phase === 'fine-stadio1' || m.phase === 'stadio3' || m.phase === 'santa-chiara' || m.phase.includes('stadio2')) stopAll()
   else if (m.phase === 'stadio1' && started.value && !timer) {
     // lo stadio e' ripartito: il microfono vero chiede un nuovo tocco, quello finto riparte da solo
@@ -193,6 +242,7 @@ let lastLookAt = 0
 let gyroTimer = 0
 
 function sendLook(yaw, pitch, force = false) {
+  if (!inStage3.value) return // il giroscopio puo' essere gia' attivo (INIZIA) ma lo sguardo serve solo nello stadio 3
   const now = performance.now()
   if (!force && now - lastLookAt < LOOK_MS) return
   if (!force && Math.abs(wrapAngle(yaw - lastSent.yaw)) < LOOK_EPS && Math.abs(pitch - lastSent.pitch) < LOOK_EPS) return
@@ -232,30 +282,47 @@ function useDragMode(note = '') {
   sendLook(0, 0, true)
 }
 
-// Gesto dell'utente: su iOS il permesso va chiesto qui dentro (prima di qualunque altro await)
+// Chiede il permesso del giroscopio (da chiamare in modo sincrono dentro un gesto): 'granted' | 'denied' | 'unsupported'.
+// Dove non serve un permesso (Android, desktop) risponde 'granted' se l'API esiste.
+function requestGyroPermission() {
+  const DOE = window.DeviceOrientationEvent
+  if (!DOE) return Promise.resolve('unsupported')
+  if (typeof DOE.requestPermission === 'function') {
+    try {
+      return Promise.resolve(DOE.requestPermission()).catch(() => 'denied')
+    } catch {
+      return Promise.resolve('denied')
+    }
+  }
+  return Promise.resolve('granted')
+}
+
+// Si ascolta deviceorientation. withFallback: se entro 1,5 s non arriva nessun evento valido si passa al trascinamento.
+function attachGyro(withFallback) {
+  haveReading = false
+  needRef = true
+  window.addEventListener('deviceorientation', onDeviceOrientation)
+  gyroOn = true
+  clearTimeout(gyroTimer)
+  if (withFallback) {
+    gyroTimer = setTimeout(() => {
+      if (!haveReading) useDragMode('Nessun movimento rilevato: trascina per guardare.')
+    }, 1500)
+    lookMode.value = 'gyro'
+  }
+}
+
+// Ripiego (nello stadio 3, se il giroscopio non e' stato concesso con INIZIA): gesto dell'utente, il permesso va chiesto
+// qui dentro (prima di qualunque altro await)
 async function onStartLook() {
   if (lookStarting.value) return
   lookStarting.value = true
   lookNote.value = ''
   try {
-    const DOE = window.DeviceOrientationEvent
-    if (!DOE) return useDragMode('Giroscopio non disponibile: trascina per guardare.')
-    if (typeof DOE.requestPermission === 'function') {
-      let res = 'denied'
-      try {
-        res = await DOE.requestPermission()
-      } catch {}
-      if (res !== 'granted') return useDragMode('Permesso negato: trascina per guardare.')
-    }
-    haveReading = false
-    needRef = true
-    window.addEventListener('deviceorientation', onDeviceOrientation)
-    gyroOn = true
-    // se non arriva nessun evento valido entro 1,5 s: trascinamento
-    gyroTimer = setTimeout(() => {
-      if (!haveReading) useDragMode('Nessun movimento rilevato: trascina per guardare.')
-    }, 1500)
-    lookMode.value = 'gyro'
+    const res = await requestGyroPermission()
+    if (res === 'unsupported') return useDragMode('Giroscopio non disponibile: trascina per guardare.')
+    if (res !== 'granted') return useDragMode('Permesso negato: trascina per guardare.')
+    attachGyro(true)
   } finally {
     lookStarting.value = false
   }
@@ -373,6 +440,12 @@ function onStickUp(e) {
   sendMove()
 }
 
+// SKIP (stadio 2): dopo la 1a storia vista salta la scoperta e va dritto alla fase veloce
+const canSkip = computed(() => seen.value >= 1 && seen.value < 3)
+function skip() {
+  if (canSkip.value) net.send({ t: 'skip' })
+}
+
 // Debug: swipe con i pulsanti (per provare con il mouse)
 const testSwipe = (v) => net.send({ t: 'swipe', v })
 
@@ -385,95 +458,135 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <main class="phone" :class="{ s2: (inStage2 && !waiting) || inStage3, s3: inStage3 }">
-    <div class="status" :class="{ ok: conn.ok }">
-      <span class="dot"></span>{{ conn.text }}
-    </div>
-
-    <div v-if="phase === 'stadio1'" class="progress" aria-hidden="true"><i :style="{ width: progress * 100 + '%' }"></i></div>
-
-    <template v-if="waiting">
-      <p class="big">{{ hint }}</p>
-    </template>
-
-    <template v-else-if="inStage3">
-      <button v-if="lookMode !== 'start'" class="stab" type="button" @click="recenter">Stabilizza</button>
-      <p class="big">{{ hint }}</p>
-      <div class="dots" aria-label="Suore trovate">
-        <i v-for="n in 3" :key="n" :class="{ on: found >= n }"></i>
-      </div>
-      <div
-        class="lookzone"
-        :class="{ drag: lookMode === 'drag', touching: lookTouching }"
-        @pointerdown="onLookDown"
-        @pointermove="onLookMove"
-        @pointerup="onLookUp"
-        @pointercancel="onLookUp"
-        @contextmenu.prevent
-      >
-        <button v-if="lookMode === 'start'" class="start" type="button" :disabled="lookStarting" @click="onStartLook">
-          Tocca per usare il movimento
-        </button>
-        <span v-else-if="lookMode === 'drag'" class="arrows small" aria-hidden="true">Trascina qui per guardare</span>
-        <p v-else class="note">Muovi il telefono per guardare intorno.</p>
-        <p v-if="lookNote" class="note">{{ lookNote }}</p>
-      </div>
-      <div
-        class="stick"
-        :class="{ on: stickOn }"
-        aria-label="Cammina"
-        @pointerdown.prevent="onStickDown"
-        @pointermove.prevent="onStickMove"
-        @pointerup.prevent="onStickUp"
-        @pointercancel.prevent="onStickUp"
-        @contextmenu.prevent
-      >
-        <i class="knob" :style="{ transform: `translate(-50%, -50%) translate(${knobX}px, ${knobY}px)` }"></i>
-      </div>
-      <button v-if="debug && lookMode !== 'drag'" class="fake dbg" type="button" @click="useDragMode('')">Usa trascinamento</button>
-    </template>
-
-    <template v-else-if="inStage2">
-      <p class="big">{{ hint }}</p>
-      <div class="dots" aria-label="Scomparti visti">
-        <i v-for="n in 3" :key="n" :class="{ on: seen >= n }"></i>
-      </div>
-      <div v-if="seen === 3" class="speed" aria-hidden="true"><i :style="{ width: speed * 100 + '%' }"></i></div>
-      <div
-        class="pad"
-        :class="{ touching }"
-        @pointerdown.prevent="onDown"
-        @pointermove.prevent="onMove"
-        @pointerup.prevent="onUp"
-        @pointercancel.prevent="onUp"
-        @contextmenu.prevent
-      >
-        <span class="arrows" aria-hidden="true">‹ &nbsp; › </span>
-      </div>
-      <div v-if="debug" class="swipes">
-        <button type="button" @click="testSwipe(-2)">◀ swipe</button>
-        <button type="button" @click="testSwipe(2)">swipe ▶</button>
-      </div>
-    </template>
-
-    <template v-else-if="!started">
-      <button class="start" type="button" :disabled="starting || !conn.ok" @click="onStart">
-        Tocca per iniziare
-      </button>
-      <p v-if="!conn.ok" class="note">Aspetta la connessione con lo schermo.</p>
-      <p v-if="error" class="err" role="alert">{{ error }}</p>
-      <button v-if="debug" class="fake" type="button" @click="startFake">Avvia senza microfono</button>
+  <main class="phone" :class="{ s2: !ended && ((inStage2 && !waiting) || inStage3), s3: !ended && inStage3 }">
+    <!-- FASE 05: sessione conclusa -->
+    <template v-if="ended">
+      <Logo class="endlogo" width="min(46vw, 200px)" />
+      <h1 class="title">Sessione conclusa</h1>
+      <p class="sub">Grazie per la visita</p>
     </template>
 
     <template v-else>
-      <p class="big">{{ hint }}</p>
-      <div class="meter" aria-hidden="true"><i :style="{ width: shownLevel * 100 + '%' }"></i></div>
-    </template>
+      <div class="status" :class="{ ok: conn.ok }">
+        <span class="dot"></span>{{ conn.text }}
+      </div>
 
-    <label v-if="debug && !inStage2" class="slider">
-      livello finto: {{ fakeLevel.toFixed(2) }}
-      <input v-model.number="fakeLevel" type="range" min="0" max="1" step="0.01" />
-    </label>
+      <template v-if="waiting">
+        <p class="title">{{ hint }}</p>
+      </template>
+
+      <!-- FASE 04: giroscopio -->
+      <template v-else-if="inStage3">
+        <button v-if="lookMode !== 'start'" class="stab" type="button" @click="recenter">Stabilizza</button>
+        <svg class="ico small" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="7" />
+          <path d="M12 2v5M12 17v5M2 12h5M17 12h5" />
+        </svg>
+        <h1 class="title">Inclina e orienta</h1>
+        <p class="sub">il telefono è la lanterna</p>
+        <p v-if="hint" class="note">{{ hint }}</p>
+        <div class="dots" aria-label="Suore trovate">
+          <i v-for="n in 3" :key="n" :class="{ on: found >= n }"></i>
+        </div>
+        <div
+          class="lookzone"
+          :class="{ drag: lookMode === 'drag', touching: lookTouching }"
+          @pointerdown="onLookDown"
+          @pointermove="onLookMove"
+          @pointerup="onLookUp"
+          @pointercancel="onLookUp"
+          @contextmenu.prevent
+        >
+          <button v-if="lookMode === 'start'" class="start" type="button" :disabled="lookStarting" @click="onStartLook">
+            Tocca per usare il movimento
+          </button>
+          <span v-else-if="lookMode === 'drag'" class="arrows small" aria-hidden="true">Trascina qui per guardare</span>
+          <p v-else class="note">Muovi il telefono per guardare intorno.</p>
+          <p v-if="lookNote" class="note">{{ lookNote }}</p>
+        </div>
+        <div
+          class="stick"
+          :class="{ on: stickOn }"
+          aria-label="Cammina"
+          @pointerdown.prevent="onStickDown"
+          @pointermove.prevent="onStickMove"
+          @pointerup.prevent="onStickUp"
+          @pointercancel.prevent="onStickUp"
+          @contextmenu.prevent
+        >
+          <i class="knob" :style="{ transform: `translate(-50%, -50%) translate(${knobX}px, ${knobY}px)` }"></i>
+        </div>
+        <button v-if="debug && lookMode !== 'drag'" class="fake dbg" type="button" @click="useDragMode('')">Usa trascinamento</button>
+      </template>
+
+      <!-- FASE 03: swipe -->
+      <template v-else-if="inStage2">
+        <p v-if="hint" class="label hintline">{{ hint }}</p>
+        <div
+          class="pad"
+          :class="{ touching }"
+          @pointerdown.prevent="onDown"
+          @pointermove.prevent="onMove"
+          @pointerup.prevent="onUp"
+          @pointercancel.prevent="onUp"
+          @contextmenu.prevent
+        >
+          <span class="arrows" aria-hidden="true">← swipe →</span>
+          <span class="padnote">impulso → rotazione della ruota</span>
+        </div>
+        <div class="story">
+          <span class="label">Storia {{ Math.min(3, seen + 1) }} / 3</span>
+          <div class="dots" aria-label="Storie viste">
+            <i v-for="n in 3" :key="n" :class="{ on: seen >= n }"></i>
+          </div>
+        </div>
+        <button class="skip" type="button" :disabled="!canSkip" @click="skip">Skip</button>
+        <div v-if="seen === 3" class="speed" aria-hidden="true"><i :style="{ width: speed * 100 + '%' }"></i></div>
+        <p class="note">swipe veloce = ribaltamento</p>
+        <div v-if="debug" class="swipes">
+          <button type="button" @click="testSwipe(-2)">◀ swipe</button>
+          <button type="button" @click="testSwipe(2)">swipe ▶</button>
+        </div>
+      </template>
+
+      <!-- FASE 01: ingresso e sincronizzazione -->
+      <template v-else-if="onSync">
+        <header class="head">
+          <h1 class="title">Web-app CRYPTA</h1>
+          <p class="sub">{{ conn.ok ? 'Connesso allo schermo' : conn.text }}</p>
+        </header>
+        <ul class="sensors">
+          <li v-for="item in [['mic', 'Microfono'], ['touch', 'Touch'], ['gyro', 'Giroscopio / IMU']]" :key="item[0]">
+            <span class="name">{{ item[1] }}</span>
+            <span class="state" :class="sensors[item[0]]">{{ sensorLabel[sensors[item[0]]] }}</span>
+          </li>
+        </ul>
+        <p v-if="error" class="err" role="alert">{{ error }}</p>
+        <p v-else-if="sensors.gyro === 'no' && sensors.mic === 'ok'" class="note">Senza giroscopio si guarda trascinando il dito.</p>
+        <button class="go" type="button" :disabled="starting || !conn.ok" @click="onStart">
+          {{ sensors.mic === 'no' ? 'Riprova' : 'Inizia' }}
+        </button>
+        <button v-if="debug" class="fake" type="button" @click="startFake">Avvia senza microfono</button>
+      </template>
+
+      <!-- FASE 02: soffio -->
+      <template v-else>
+        <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="9" y="3" width="6" height="11" rx="3" />
+          <path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21M8.5 21h7" />
+        </svg>
+        <h1 class="title">Soffia nel microfono</h1>
+        <div class="meterbox">
+          <span class="label">Intensità del soffio</span>
+          <div class="meter" aria-hidden="true"><i :style="{ width: shownLevel * 100 + '%' }"></i></div>
+        </div>
+      </template>
+
+      <label v-if="debug && !inStage2" class="slider">
+        livello finto: {{ fakeLevel.toFixed(2) }}
+        <input v-model.number="fakeLevel" type="range" min="0" max="1" step="0.01" />
+      </label>
+    </template>
   </main>
 </template>
 
@@ -485,17 +598,20 @@ onBeforeUnmount(() => {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 24px;
+  gap: 20px;
   padding: calc(env(safe-area-inset-top) + 24px) 24px calc(env(safe-area-inset-bottom) + 24px);
   color: #2f3943;
   text-align: center;
+  font-family: var(--font-ui);
 }
 .status {
   position: absolute;
   top: calc(env(safe-area-inset-top) + 14px);
   left: 0;
   right: 0;
-  font-size: 13px;
+  font-size: 12px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
   color: #8a5a44;
 }
 .status.ok {
@@ -509,10 +625,107 @@ onBeforeUnmount(() => {
   border-radius: 50%;
   background: currentColor;
 }
+/* titoli: serif da display */
+.title {
+  margin: 0;
+  font-family: var(--font-serif);
+  font-weight: normal;
+  font-size: clamp(30px, 9.5vw, 46px);
+  line-height: 1.1;
+  letter-spacing: 0.01em;
+}
+.sub {
+  margin: 0;
+  font-family: var(--font-serif);
+  font-size: clamp(18px, 5.4vw, 26px);
+  color: #4a5560;
+}
+.label {
+  font-size: 12px;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: #4a5560;
+}
+.note {
+  margin: 0;
+  font-size: 13px;
+  letter-spacing: 0.04em;
+  color: #6b7784;
+}
+.err {
+  margin: 0;
+  max-width: 320px;
+  font-size: 14px;
+  color: #a0402e;
+}
+.ico {
+  width: 72px;
+  height: 72px;
+  color: #2f3943;
+}
+.ico.small {
+  width: 40px;
+  height: 40px;
+}
+.endlogo {
+  color: #2f3943;
+  margin-bottom: 12px;
+}
+
+/* FASE 01: sincronizzazione */
+.head {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.sensors {
+  width: min(86vw, 360px);
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+  border-top: 1.5px solid rgba(47, 57, 67, 0.25);
+}
+.sensors li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 16px 4px;
+  font-size: 15px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  border-bottom: 1.5px solid rgba(47, 57, 67, 0.25);
+}
+.state {
+  font-size: 12px;
+  color: #6b7784;
+}
+.state.ok {
+  color: #4a7a5c;
+}
+.state.no {
+  color: #a0402e;
+}
+.go {
+  width: min(86vw, 360px);
+  margin-top: 12px;
+  padding: 26px 16px;
+  font-size: 22px;
+  letter-spacing: 0.3em;
+  text-transform: uppercase;
+  color: #fff;
+  background: #2f3943;
+  border: 0;
+  border-radius: 999px;
+}
+.go:disabled {
+  opacity: 0.4;
+}
 .start {
   width: min(86vw, 360px);
-  padding: 36px 16px;
-  font-size: 26px;
+  padding: 24px 16px;
+  font-size: 16px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
   color: #fff;
   background: #3d4752;
   border: 0;
@@ -521,49 +734,29 @@ onBeforeUnmount(() => {
 .start:disabled {
   opacity: 0.45;
 }
-.big {
-  margin: 0;
-  font-size: clamp(28px, 9vw, 48px);
-  font-weight: 300;
-  line-height: 1.2;
-}
-.note {
-  margin: 0;
-  font-size: 14px;
-  color: #6b7784;
-}
-.err {
-  margin: 0;
-  max-width: 320px;
-  font-size: 15px;
-  color: #a0402e;
-}
-.progress {
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  height: 4px;
-  background: rgba(61, 71, 82, 0.12);
-}
-.progress i {
-  display: block;
-  height: 100%;
-  background: #4a7a5c;
-  transition: width 0.25s linear;
+
+/* FASE 02: soffio */
+.meterbox {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
 }
 .meter {
-  width: min(70vw, 280px);
-  height: 6px;
+  width: min(78vw, 320px);
+  height: 14px;
   overflow: hidden;
-  background: rgba(61, 71, 82, 0.15);
-  border-radius: 3px;
+  background: rgba(47, 57, 67, 0.15);
+  border: 1.5px solid rgba(47, 57, 67, 0.5);
+  border-radius: 999px;
 }
 .meter i {
   display: block;
   height: 100%;
-  background: #3d4752;
+  background: #2f3943;
 }
+
+/* FASE 03 e 04: schermate a tutta altezza */
 .phone.s2 {
   justify-content: flex-start;
   gap: 14px;
@@ -571,27 +764,48 @@ onBeforeUnmount(() => {
   touch-action: none;
   overscroll-behavior: none;
 }
+.hintline {
+  margin: 0;
+}
 .dots {
   display: flex;
   gap: 14px;
 }
 .dots i {
-  width: 22px;
-  height: 22px;
+  width: 20px;
+  height: 20px;
+  border: 1.5px solid #2f3943;
   border-radius: 50%;
-  background: rgba(61, 71, 82, 0.15);
-  transition: background 0.3s, transform 0.3s;
+  transition: background 0.3s;
 }
 .dots i.on {
-  background: #4a7a5c;
-  transform: scale(1.15);
+  background: #2f3943;
+}
+.story {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+.skip {
+  padding: 12px 36px;
+  font-size: 14px;
+  letter-spacing: 0.24em;
+  text-transform: uppercase;
+  color: #2f3943;
+  background: transparent;
+  border: 1.5px solid #2f3943;
+  border-radius: 999px;
+}
+.skip:disabled {
+  opacity: 0.3;
 }
 .speed {
   width: min(80vw, 340px);
-  height: 14px;
+  height: 12px;
   overflow: hidden;
-  background: rgba(61, 71, 82, 0.15);
-  border-radius: 7px;
+  background: rgba(47, 57, 67, 0.15);
+  border-radius: 6px;
 }
 .speed i {
   display: block;
@@ -602,19 +816,30 @@ onBeforeUnmount(() => {
   flex: 1;
   align-self: stretch;
   display: flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
+  gap: 14px;
   min-height: 0;
   touch-action: none;
-  background: rgba(61, 71, 82, 0.1);
-  border: 2px dashed rgba(61, 71, 82, 0.3);
-  border-radius: 28px;
-  font-size: 72px;
-  color: rgba(61, 71, 82, 0.4);
+  background: rgba(47, 57, 67, 0.06);
+  border: 2px dashed rgba(47, 57, 67, 0.4);
+  border-radius: 24px;
+  color: rgba(47, 57, 67, 0.7);
   transition: background 0.15s;
 }
+.pad .arrows {
+  font-size: clamp(26px, 8vw, 40px);
+  letter-spacing: 0.06em;
+}
+.padnote {
+  font-size: 12px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: rgba(47, 57, 67, 0.55);
+}
 .pad.touching {
-  background: rgba(61, 71, 82, 0.2);
+  background: rgba(47, 57, 67, 0.16);
 }
 .swipes {
   display: flex;
@@ -622,9 +847,9 @@ onBeforeUnmount(() => {
 }
 .swipes button {
   padding: 10px 18px;
-  font-size: 15px;
+  font-size: 13px;
   border-radius: 999px;
-  border: 1px solid rgba(61, 71, 82, 0.35);
+  border: 1px solid rgba(47, 57, 67, 0.35);
   background: rgba(255, 255, 255, 0.7);
 }
 .phone.s3 {
@@ -637,16 +862,20 @@ onBeforeUnmount(() => {
   right: 12px;
   z-index: 2;
   padding: 12px 20px;
-  font-size: 17px;
-  font-weight: 600;
+  font-size: 13px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
   color: #fff;
-  background: #3d4752;
+  background: #2f3943;
   border: 0;
   border-radius: 999px;
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25);
 }
-.phone.s3 .big {
-  font-size: clamp(22px, 7vw, 34px);
+.phone.s3 .title {
+  font-size: clamp(26px, 8vw, 38px);
+}
+.phone.s3 .sub {
+  font-size: clamp(16px, 4.8vw, 22px);
 }
 .lookzone {
   flex: 1;
@@ -661,16 +890,15 @@ onBeforeUnmount(() => {
   border-radius: 28px;
 }
 .lookzone .start {
-  padding: 24px 16px;
-  font-size: 22px;
+  padding: 22px 16px;
 }
 .lookzone.drag {
-  background: rgba(61, 71, 82, 0.1);
-  border: 2px dashed rgba(61, 71, 82, 0.3);
-  color: rgba(61, 71, 82, 0.5);
+  background: rgba(47, 57, 67, 0.08);
+  border: 2px dashed rgba(47, 57, 67, 0.4);
+  color: rgba(47, 57, 67, 0.6);
 }
 .lookzone.drag.touching {
-  background: rgba(61, 71, 82, 0.2);
+  background: rgba(47, 57, 67, 0.18);
 }
 .stick {
   position: relative;
@@ -679,12 +907,12 @@ onBeforeUnmount(() => {
   aspect-ratio: 1;
   touch-action: none;
   user-select: none;
-  background: rgba(61, 71, 82, 0.12);
-  border: 2px solid rgba(61, 71, 82, 0.35);
+  background: rgba(47, 57, 67, 0.1);
+  border: 2px solid rgba(47, 57, 67, 0.4);
   border-radius: 50%;
 }
 .stick.on {
-  background: rgba(61, 71, 82, 0.2);
+  background: rgba(47, 57, 67, 0.2);
 }
 .knob {
   position: absolute;
@@ -692,7 +920,7 @@ onBeforeUnmount(() => {
   top: 50%;
   width: 40%;
   height: 40%;
-  background: #3d4752;
+  background: #2f3943;
   border-radius: 50%;
   box-shadow: 0 2px 6px rgba(0, 0, 0, 0.3);
   pointer-events: none;
@@ -704,20 +932,22 @@ onBeforeUnmount(() => {
   font-size: 12px;
 }
 .arrows.small {
-  font-size: 20px;
+  font-size: 15px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
 }
 .fake {
-  font-size: 14px;
+  font-size: 13px;
   padding: 8px 16px;
   border-radius: 999px;
-  border: 1px solid rgba(61, 71, 82, 0.35);
+  border: 1px solid rgba(47, 57, 67, 0.35);
   background: rgba(255, 255, 255, 0.7);
 }
 .slider {
   position: absolute;
   bottom: calc(env(safe-area-inset-bottom) + 20px);
   width: min(80vw, 320px);
-  font-size: 13px;
+  font-size: 12px;
   color: #5c6773;
 }
 .slider input {

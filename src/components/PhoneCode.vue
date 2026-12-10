@@ -47,8 +47,9 @@ function go() {
 }
 h1 {
   margin: 0;
-  font-size: 24px;
-  font-weight: 400;
+  font-family: var(--font-serif);
+  font-size: 32px;
+  font-weight: normal;
 }
 form {
   display: flex;

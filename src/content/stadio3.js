@@ -109,3 +109,14 @@ export const tuning = {
     transform: { scale: 1, x: 0, y: 0, z: 0, rotY: 0 },
   },
 }
+
+// FASE 05 (chiusura e reset): dopo che Santa Chiara ha finito di parlare e passa closeDelay secondi parte la
+// "risalita luminosa": per riseSeconds la camera sale (lift, metri) e si inclina verso l'alto (tilt, radianti)
+// mentre la scena sfuma nella nebbia bianca; poi resta bianco ancora holdWhite secondi e l'installazione si resetta.
+export const chiusura = {
+  closeDelay: 4,
+  riseSeconds: 7,
+  holdWhite: 1.2,
+  lift: 6,
+  tilt: 0.9,
+}

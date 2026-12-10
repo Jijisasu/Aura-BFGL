@@ -5,7 +5,7 @@ import { buildSuora } from '../aula/suora.js'
 import { loadGlb } from '../aula/loadRoom.js'
 import { disposeObject } from '../aula/scene.js'
 import { buildSantaChiara } from '../aula/santaChiara.js'
-import { suore, tuning, santaChiara } from '../content/stadio3.js'
+import { suore, tuning, santaChiara, chiusura } from '../content/stadio3.js'
 import { wrapAngle } from '../orientation.js'
 import { aulaConfig } from '../aula/config.js'
 
@@ -23,7 +23,10 @@ import { aulaConfig } from '../aula/config.js'
 //   - SANTA CHIARA: sempre in scena, con bagliore tenue (idleLevel). Quando il giocatore entra a speakDistance metri
 //     (orizzontali) bagliore e luce salgono a pieno (intensifySeconds), compare la didascalia (una sola volta) e il
 //     telefono riceve phase 'santa-chiara', hint e vibrazione. Poi non succede altro.
+//   - CHIUSURA (fase 5): quando la didascalia di Santa Chiara e' tutta scritta e passano chiusura.closeDelay secondi
+//     (o dal pulsante debug) emette 'chiusura': Stadio2 fa la risalita luminosa e DisplayView resetta tutto.
 const props = defineProps({ net: Object, scene: Object, pane: Object })
+const emit = defineEmits(['chiusura'])
 
 const debug = new URLSearchParams(location.search).has('debug')
 const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false
@@ -201,8 +204,16 @@ let found = 0
 let scReached = false // Santa Chiara ha parlato (una volta sola)
 let scT = 0 // secondi dall'inizio dell'intensificazione
 let scCap = null // { chars, op, shown }
+let scDoneT = 0 // secondi da quando la sua didascalia e' tutta scritta
+let closing = false
+function requestClose() {
+  if (closing) return
+  closing = true
+  emit('chiusura')
+}
 function sendState() {
   const net = props.net
+  if (closing) return // dalla chiusura in poi la fase la gestisce Stadio2 ('fine')
   net.send({ t: 'phase', phase: scReached ? 'santa-chiara' : 'stadio3' })
   net.send({ t: 'hint', text: scReached ? 'Guarda lo schermo' : 'Illumina le suore e raggiungi Santa Chiara' })
   net.send({ t: 'found', count: found })
@@ -424,6 +435,10 @@ function santaChiaraStep(dt) {
   }
   if (!scCap) scCap = { chars: 0, op: 0, shown: -1 }
   scCap.chars = Math.min(d.caption.length, scCap.chars + p.typeSpeed * dt)
+  if (scCap.chars >= d.caption.length) {
+    scDoneT += dt
+    if (scDoneT >= chiusura.closeDelay) requestClose()
+  }
   scCap.op = clamp(scCap.op + dt / 0.6, 0, 1)
   const shown = Math.floor(scCap.chars)
   if (shown !== scCap.shown && scTextEl.value) {
@@ -547,6 +562,7 @@ watch(
     folder.addBinding(readout, 'pos', { label: 'Posizione', readonly: true })
     folder.addButton({ title: 'Rivela tutte' }).on('click', () => nuns.forEach(reveal))
     folder.addButton({ title: 'Teletrasporta davanti a Santa Chiara' }).on('click', teleportToSanta)
+    folder.addButton({ title: 'Vai alla chiusura' }).on('click', requestClose)
   },
   { immediate: true }
 )
@@ -633,8 +649,7 @@ onBeforeUnmount(() => {
 }
 .cap p {
   margin: 0;
-  font-family: Georgia, 'Iowan Old Style', 'Palatino Linotype', 'Times New Roman', serif;
-  font-style: italic;
+  font-family: var(--font-serif);
   font-size: clamp(1rem, 1.7vw, 1.35rem);
   line-height: 1.5;
   letter-spacing: 0.01em;

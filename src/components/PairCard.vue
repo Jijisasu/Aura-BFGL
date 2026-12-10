@@ -1,9 +1,13 @@
 <script setup>
 import { ref, onMounted } from 'vue'
 import QRCode from 'qrcode'
+import Logo from './Logo.vue'
 
-// Scheda con QR e codice per abbinare il telefono (usata da Stadio 1 e Stadio 2)
-const props = defineProps({ code: String, everPaired: Boolean })
+// QR e codice per abbinare il telefono.
+//  - entry: FASE 01 "Ingresso e sincronizzazione": logo (che contiene gia' il titolo), QR e "Scansiona per entrare" (nessuna scheda).
+//    Quando il telefono e' collegato (connected) al posto del QR c'e' l'invito a premere INIZIA sul telefono.
+//  - senza entry: scheda compatta usata quando il telefono si scollega a meta' esperienza.
+const props = defineProps({ code: String, everPaired: Boolean, entry: Boolean, connected: Boolean })
 const qr = ref('')
 const joinUrl = `${location.origin}/c/${props.code}`
 
@@ -15,15 +19,86 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="card">
+  <div v-if="entry" class="entry">
+    <Logo width="min(30vw, 42vh, 380px)" />
+    <template v-if="connected">
+      <p class="label">Connesso</p>
+      <p class="sub">Premi INIZIA sul telefono</p>
+    </template>
+    <template v-else>
+      <img v-if="qr" :src="qr" alt="QR code" />
+      <div v-else class="qrph"></div>
+      <p class="label">Scansiona per entrare</p>
+      <div class="code">{{ code }}</div>
+      <small v-if="everPaired" role="status">Telefono disconnesso</small>
+    </template>
+  </div>
+
+  <div v-else class="card">
     <img v-if="qr" :src="qr" alt="QR code" width="180" height="180" />
     <div class="code">{{ code }}</div>
-    <p>Inquadra con il telefono</p>
+    <p>Scansiona per entrare</p>
     <small v-if="everPaired" role="status">Telefono disconnesso</small>
   </div>
 </template>
 
 <style scoped>
+.entry {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: clamp(8px, 1.6vh, 16px);
+  padding: 24px;
+  color: #2f3943;
+  text-align: center;
+  pointer-events: none;
+}
+.entry h1 {
+  margin: 0;
+  font-family: var(--font-serif);
+  font-weight: normal;
+  font-size: clamp(2.2rem, 5.4vw, 4.6rem);
+  line-height: 1;
+  letter-spacing: 0.06em;
+}
+.entry img,
+.entry .qrph {
+  display: block;
+  width: clamp(140px, 17vw, 220px);
+  height: clamp(140px, 17vw, 220px);
+  margin-top: clamp(8px, 2vh, 24px);
+  padding: 8px;
+  box-sizing: border-box;
+  background: #fff;
+  border-radius: 12px;
+  box-shadow: 0 6px 30px rgba(40, 50, 60, 0.15);
+}
+.label {
+  margin: 0;
+  font-size: clamp(13px, 1.5vw, 20px);
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+}
+.sub {
+  margin: 0;
+  font-family: var(--font-serif);
+  font-size: clamp(1.2rem, 2.2vw, 1.9rem);
+}
+.entry .code {
+  font-size: clamp(14px, 1.4vw, 18px);
+  letter-spacing: 0.4em;
+  padding-left: 0.4em;
+  opacity: 0.55;
+}
+.entry small {
+  font-size: 12px;
+  letter-spacing: 0.08em;
+  color: #8a5a44;
+}
+
 .card {
   position: absolute;
   left: 50%;
@@ -41,16 +116,17 @@ onMounted(() => {
   margin: 0 auto;
   border-radius: 8px;
 }
-.code {
+.card .code {
   margin-top: 8px;
   font-size: 28px;
-  font-weight: 600;
   letter-spacing: 0.3em;
   padding-left: 0.3em;
 }
 .card p {
   margin: 4px 0 0;
-  font-size: 15px;
+  font-size: 14px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
 }
 .card small {
   display: block;

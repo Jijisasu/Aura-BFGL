@@ -1,11 +1,25 @@
-# Nebbia e Aula Magna
+# CRYPTA 1569 (Nebbia e Aula Magna)
 
 Webapp Vue 3 + Vite + Three.js con backend Cloudflare Worker + Durable Object. Due dispositivi:
 
 - **Display** (computer/proiettore, `/`): mostra l'aula 3D dietro la nebbia, i testi e il QR.
 - **Telefono** (controller, `/c/CODICE`): legge i sensori (per ora il microfono), mostra istruzioni e avanzamento.
 
-## Stadio 1: il soffio guida tutto
+## Layout, font e logo
+
+Il layout segue il wireframe "CRYPTA 1569" in 5 fasi: **01** ingresso e sincronizzazione (QR), **02** livello 01 La Superficie (soffio), **03** livello 02 Il Sottosuolo (swipe), **04** livello 03 L'Eco (giroscopio), **05** chiusura e reset (automatica).
+
+- **Font** (dichiarati in `src/style.css`, file in `public/fonts/`): `Garabosse-Nonpareille.otf` (serif, variabile CSS `--font-serif`) per titoli grandi, nomi dei livelli, testi di narrazione, didascalie e sottotitoli; `AlteHaasGroteskBold.ttf` (grottesco bold, `--font-ui`) per etichette, badge, pulsanti, contatori e suggerimenti. Hanno un solo peso: `font-synthesis: none` evita grassetti e corsivi finti.
+- **Logo**: `src/assets/logo-crypta.svg` (tracciati neri senza riempimento), usato dal componente `Logo.vue` come maschera CSS: prende il `color` del contenitore, quindi si legge sia sulla nebbia chiara sia sulle scene scure. Titolo del display: logo + "CRYPTA 1569".
+- **Badge**: `LevelBadge.vue`, pillola con bordo in alto a sinistra, maiuscolo grottesco ("LIVELLO 01 · SUPERFICIE", "LIVELLO 02 · SOTTOSUOLO", "LIVELLO 03 · L'ECO").
+
+## Fase 01: ingresso e sincronizzazione
+
+Display: nebbia chiara, logo, "CRYPTA 1569", QR e "Scansiona per entrare" (`PairCard.vue`, modalita' `entry`). Appena il telefono si collega al posto del QR compare "Premi INIZIA sul telefono". Il soffio viene **ignorato** finche' il telefono non invia `{t:'inizia'}` (nel frattempo il display manda al telefono `phase: ingresso`).
+
+Telefono: titolo "Web-app CRYPTA", "Connesso allo schermo", elenco dei 3 sensori (Microfono, Touch, Giroscopio / IMU) e grande pulsante **INIZIA**. Un solo tocco chiede tutti i permessi nello stesso gesto: microfono (`getUserMedia` + `AudioContext`) e, su iOS, `DeviceOrientationEvent.requestPermission`. Poi ogni voce mostra OK / Non disponibile. Il **microfono e' obbligatorio** (se manca resta l'errore e il pulsante diventa "Riprova"); il **giroscopio no**: se non c'e' si guarda trascinando il dito (stadio 3). Con il permesso dato, il giroscopio e' gia' attivo nello stadio 3 e il pulsante "Tocca per usare il movimento" non compare; resta come ripiego se il permesso non e' stato dato. Con `?debug&scena=aula` si parte subito, e il pulsante debug "Tieni premuto per soffiare" avvia comunque.
+
+## Stadio 1: il soffio guida tutto (Fase 02)
 
 Sul display c'e' **una sola scena**: l'Aula Magna in 3D e, sopra, uno strato di nebbia che copre tutto lo schermo. Il QR sta sopra la nebbia finche' il telefono non si collega. Poi si soffia nel microfono **del telefono**:
 
@@ -15,9 +29,11 @@ Sul display c'e' **una sola scena**: l'Aula Magna in 3D e, sopra, uno strato di 
 - **Nebbia**: soffiando si dirada e svela l'aula; quando si smette si richiude lentamente (`returnSpeed`). Sotto gli sprite c'e' un velo uniforme che garantisce la copertura piena a nebbia chiusa.
 - **Fine**: a progresso 1, dopo che l'ultimo paragrafo e' comparso del tutto, la nebbia si richiude fitta e resta (il soffio non conta piu'); l'ultimo paragrafo sfuma dopo pochi secondi. Il telefono riceve `phase: fine-stadio1`, il testo "Non serve più soffiare. Guarda lo schermo" e una vibrazione. Dopo non succede altro (per ora).
 
-Sul telefono, durante lo stadio c'e' il testo "Soffia per andare avanti" e una barra sottile in alto con l'avanzamento.
+Sul display: badge "LIVELLO 01 · SUPERFICIE", **barra verticale** sul bordo sinistro con l'avanzamento cumulativo e i frammenti di testo in un riquadro al centro. Sul telefono: icona del microfono, "Soffia nel microfono" e una barra orizzontale "Intensita' del soffio" con il livello del microfono in tempo reale.
 
-## Stadio 2: il cilindro
+## Stadio 2: il cilindro (Fase 03)
+
+Sul display: badge "LIVELLO 02 · SOTTOSUOLO", cilindro al centro, a destra il contatore **GIRO n / 3** con 3 pallini (pieno = scomparto visto) e le didascalie come sottotitoli in un riquadro in basso al centro. Sul telefono: area tratteggiata con "← swipe →" e "impulso → rotazione della ruota", sotto "STORIA n / 3" con 3 pallini, il pulsante **SKIP** e la nota "swipe veloce = ribaltamento". **SKIP** e' attivo solo dopo la 1a storia vista (e finche' non le ha viste tutte): invia `{t:'skip'}` e `Stadio2.vue` fa come il pulsante debug "Salta alla fase B" (segna tutti gli scomparti visti e passa subito alla fase veloce).
 
 Quando lo stadio 1 finisce e la nebbia e' fitta da circa 2 secondi (`handoffDelay`), `DisplayView.vue` (macchina a stati 1 -> 2) smonta `Stadio1.vue` (che ha emesso `done`) e monta `Stadio2.vue`. Lo stadio 2 parte con un velo opaco dello stesso colore della nebbia, quindi il cambio non si vede.
 
@@ -28,7 +44,9 @@ Quando lo stadio 1 finisce e la nebbia e' fitta da circa 2 secondi (`handoffDela
 5. **Fase B "piu' veloce"**: niente richiamo, niente didascalie. La **notte** (0..1) sale finche' la velocita' supera `speedThreshold` (4 rad/s; `nightRise` 0,25/s, circa 4-6 s di swipe veloce continuo) e scende piano altrimenti (`nightFall`). Non c'e' un velo nero: scendono le luci (intensita' verso `nightLights`, 6%), ambiente e luci virano al blu, sfondo e nebbia 3D al blu notte, l'esposizione cala, con una vignettatura leggera. Rallentando le luci tornano in proporzione. Il telefono mostra "Più veloce!" e una barra della velocita'.
 6. **Fine: la terza stanza**: a notte 1 resta circa 1 s di buio quasi totale (`holdSeconds`, l'ultima parte sfuma a nero pieno); in quel momento si carica la **terza stanza** (`/models/aula3.glb`, altrimenti l'aula segnaposto senza cilindro), si eliminano la seconda aula e il cilindro (risorse liberate) e dal nero la nuova stanza appare in 2,5 s (`revealSeconds`). E' di notte: luce di luna fredda e debole dal lato delle finestre (`tuning.moon`), ambiente quasi spento, sfondo blu notte. La camera resta ferma (solo il lieve dondolio). Il telefono riceve una vibrazione, l'area di swipe sparisce e il QR non ricompare piu'. Da qui parte lo stadio 3.
 
-## Stadio 3: le suore
+## Stadio 3: le suore (Fase 04)
+
+Sul display: scena scura, badge "LIVELLO 03 · L'ECO", fascio della torcia, suore e Santa Chiara. Sul telefono: icona del mirino, "Inclina e orienta", "il telefono e' la lanterna", pallini delle suore, Stabilizza e joystick.
 
 Continua **nella stessa scena** della terza stanza (nessun ricaricamento): `Stadio2.vue` monta `Stadio3.vue` appena la stanza di notte e' pronta (il cilindro e' gia' stato eliminato, quindi non c'e' alcun cilindro). Stadio3 non ha un suo ciclo di rendering: si aggancia al frame con `scene.onFrame()`.
 
@@ -67,12 +85,19 @@ Sul telefono (`PhoneView.vue`), in fase `stadio2` c'e' un'area grande per lo swi
   - `public/models/aula3.glb`: terza stanza (finale, di notte). Se manca si usa l'aula segnaposto senza cilindro. Posa camera e trasformazione in `variants[3]` di `src/aula/config.js` (di default la stessa della seconda). Le luci della stanza 3 sono aggiunte dal codice (luna), quindi il modello puo' non averne.
   - `public/models/cilindro.glb`: sostituisce il cilindro segnaposto (e il suo contenuto). Convenzioni: asse Y, centrato nell'origine, scomparto 0 rivolto verso +Z, gli altri a 120 e 240 gradi; scala/posizione in `tuning.cilindro.transform`. Dimensioni e distanza dalla camera: `tuning.drum` (usate per il segnaposto e per la distanza).
 
+## Fase 05: chiusura e reset
+
+1. **Chiusura**: quando la didascalia di Santa Chiara e' tutta scritta e passano `chiusura.closeDelay` (4 s, in `src/content/stadio3.js`), `Stadio3.vue` emette `chiusura`. In debug c'e' il pulsante **Vai alla chiusura** (cartella Stadio 3).
+2. **Risalita luminosa** (`Stadio2.vue`, ~7 s, `chiusura.riseSeconds`): la camera sale (`lift`) e si inclina verso l'alto (`tilt`) mentre la scena sfuma nella nebbia bianca (si ricrea lo strato di nebbia e sale un velo bianco); poi ~1 s di bianco (`holdWhite`). All'inizio il telefono riceve `phase: fine`, "Grazie per la visita" e una vibrazione.
+3. **Telefono**: schermata "Sessione conclusa" / "Grazie per la visita" con il logo. Si ferma tutto e si **chiude la connessione** (niente riconnessione); il fatto e' ricordato in `sessionStorage` (`ended-CODICE`), quindi ricaricando la pagina del vecchio codice resta la schermata finale.
+4. **Reset** (`DisplayView.vue`, `Stadio2` emette `fine`): chiude la connessione, genera un **nuovo codice** con `randomCode()`, lo salva in `sessionStorage`, si riconnette e torna alla Fase 01 (nebbia bianca, logo, QR nuovo) con una dissolvenza dal bianco. Tutti gli stadi si rimontano da zero.
+
 ## Come funziona l'abbinamento
 
 1. Il display genera un codice di 4 caratteri (senza O/0/I/1), lo salva in `sessionStorage` (un reload mantiene la stanza) e mostra un QR con `https://<host>/c/CODICE` piu' il codice scritto.
 2. Il telefono inquadra il QR (oppure apre `/c` e digita il codice). Entrambi aprono un WebSocket verso `/api/room/CODICE/ws?role=display|phone`, che il Worker inoltra al Durable Object `Room` di quel codice (API Hibernation).
-3. Alla connessione del telefono il QR sparisce e (prima del primo soffio) il display mostra "Soffia nel telefono". Se il telefono si disconnette riappare il QR con "Telefono disconnesso". I client si riconnettono da soli (backoff esponenziale). Quando un telefono (ri)compare, il display rinvia fase, testo e progresso correnti.
-4. Sul telefono si tocca "Tocca per iniziare" (gesto necessario per il microfono, soprattutto su iOS) e si soffia. Il telefono invia il livello ~20 volte al secondo; **soglia e calibrazione restano sul display** (`params.threshold` in `Stadio1.vue`).
+3. Alla connessione del telefono il QR sparisce e il display mostra "Connesso / Premi INIZIA sul telefono"; dopo INIZIA e prima del primo soffio, "Soffia nel microfono". Se il telefono si disconnette riappare il QR con "Telefono disconnesso". I client si riconnettono da soli (backoff esponenziale). Quando un telefono (ri)compare, il display rinvia fase, testo e progresso correnti.
+4. Sul telefono si tocca **INIZIA** (gesto necessario per i permessi, soprattutto su iOS) e si soffia. Il telefono invia il livello ~20 volte al secondo; **soglia e calibrazione restano sul display** (`params.threshold` in `Stadio1.vue`).
 
 Una stanza ha al massimo un telefono: un nuovo telefono sostituisce il precedente (che viene chiuso con codice 4000 e non si riconnette). Il microfono funziona solo su **HTTPS** o `localhost`.
 
@@ -86,7 +111,7 @@ JSON `{ "t": "tipo", ... }`. Il server inoltra al ruolo opposto qualunque messag
 | `mic` | telefono -> display | `{level}` 0..1, gia' smussato |
 | `hint` | display -> telefono | `{text}` testo grande sul telefono |
 | `vibrate` | display -> telefono | `{pattern}` per `navigator.vibrate` |
-| `phase` | display -> telefono | `{phase}`: `stadio1` (si soffia) o `fine-stadio1` (il telefono ferma il microfono) |
+| `phase` | display -> telefono | `{phase}`: `ingresso`, `stadio1` (si soffia) o `fine-stadio1` (il telefono ferma il microfono) |
 | `progress` | display -> telefono | `{value}` 0..1, circa 5 volte al secondo quando cambia |
 | `phase` (stadio 2, 3) | display -> telefono | `stadio2-attesa` (transizione), `stadio2` (si fa girare il cilindro), `stadio3` (terza stanza, notte: fine) |
 | `drag` | telefono -> display | `{dx}` pixel trascinati dall'ultimo invio (+ = destra), max ~30/s: il cilindro segue il dito |
@@ -97,6 +122,9 @@ JSON `{ "t": "tipo", ... }`. Il server inoltra al ruolo opposto qualunque messag
 | `move` | telefono -> display | stadio 3: `{x, y}` joystick, ciascuno -1..1 (x destra, y avanti), ~20/s mentre e' attivo e `{0,0}` al rilascio; senza messaggi per 500 ms il display si ferma |
 | `found` | display -> telefono | stadio 3: `{count}` 0..3 suore trovate (pallini) |
 | `phase` (stadio 3) | display -> telefono | `stadio3` (si cammina e si cercano le suore), `santa-chiara` (raggiunta Santa Chiara: sguardo e joystick restano attivi, suggerimento "Guarda lo schermo") |
+| `inizia` | telefono -> display | nessun contenuto: INIZIA premuto, permessi concessi. Il display parte (stadio 1) e risponde con `phase: stadio1`. Se il telefono si ricarica puo' essere inviato di nuovo: il display riallinea lo stato |
+| `skip` | telefono -> display | nessun contenuto: stadio 2, salta la scoperta e va alla fase B (il telefono lo abilita solo dopo la 1a storia vista) |
+| `phase` (ingresso, fine) | display -> telefono | `ingresso` (fase 01, in attesa di INIZIA) e `fine` (fase 05: sessione conclusa, il telefono si disconnette) |
 | `speed` | display -> telefono | `{value}` 0..1 velocita' del cilindro rispetto alla soglia (fase B), ~10/s |
 
 ## Aula Magna
@@ -112,7 +140,7 @@ npm install
 npm run dev:full   # vite build + wrangler dev su http://localhost:8787 (app + Worker + Durable Object)
 ```
 
-Test su un solo computer: apri `http://localhost:8787/?debug` (display), poi dal pannello **Telefono finto > Apri telefono finto** (apre `/c/CODICE?debug` in un'altra finestra). Sul telefono finto premi "Avvia senza microfono" e porta lo slider "livello finto" sopra la soglia (0,7 di default) per soffiare. Oppure, senza telefono, usa **Tieni premuto per soffiare** sul display.
+Test su un solo computer: apri `http://localhost:8787/?debug` (display), poi dal pannello **Telefono finto > Apri telefono finto** (apre `/c/CODICE?debug` in un'altra finestra). Sul telefono finto premi "Avvia senza microfono" (equivale a INIZIA) e porta lo slider "livello finto" sopra la soglia (0,7 di default) per soffiare. Oppure, senza telefono, usa **Tieni premuto per soffiare** sul display.
 
 In alternativa `npm run dev` (solo Vite, http://localhost:5173) con `wrangler dev --port 8787` in un altro terminale: Vite inoltra `/api` (anche WebSocket) alla porta 8787. Dopo modifiche al frontend `dev:full` richiede di rifare la build.
 
@@ -120,7 +148,7 @@ Per provare il microfono vero da telefono serve HTTPS (es. dopo il deploy, o un 
 
 ## Telefono finto da terminale
 
-`scripts/telefono-finto.mjs` simula il telefono senza telefono vero (Node 24, WebSocket globale): `node scripts/telefono-finto.mjs localhost:8787 CODICE` (oppure `wss://mio-worker.workers.dev CODICE`). Stadio 1: soffia (`mic` 0,8, 20/s). Stadio 2 fase A: uno swipe lento ogni 4 s finche' i 3 scomparti sono visti. Fase B: dito frenetico (colpi di 250 ms con `drag` dx=35 a 30/s, rilascio `swipe` v 2,5, pausa 80 ms). Stadio 3: prima spazza lo sguardo (`look`, yaw da -pi a +pi e ritorno a 0,25 rad/s, pitch -0,1, 30/s: il fascio resta ~1,9 s su ogni suora) per al massimo ~25 s o finche' ha trovato 2 suore; poi invia `recenter` e `look` 0,0 e cammina in avanti (`move` x 0, y 1, 20/s) verso Santa Chiara finche' non arriva la fase `santa-chiara` (ne stampa il tempo). Allora rilascia il joystick (`move` 0,0), aspetta 6 s ed esce con 0; con 1 dopo 200 s. L'opzione `--una` non esiste piu'.
+`scripts/telefono-finto.mjs` simula il telefono senza telefono vero (Node 24, WebSocket globale): `node scripts/telefono-finto.mjs localhost:8787 CODICE` (oppure `wss://mio-worker.workers.dev CODICE`). Stadio 1: soffia (`mic` 0,8, 20/s). Stadio 2 fase A: uno swipe lento ogni 4 s finche' i 3 scomparti sono visti. Fase B: dito frenetico (colpi di 250 ms con `drag` dx=35 a 30/s, rilascio `swipe` v 2,5, pausa 80 ms). Stadio 3: prima spazza lo sguardo (`look`, yaw da -pi a +pi e ritorno a 0,25 rad/s, pitch -0,1, 30/s: il fascio resta ~1,9 s su ogni suora) per al massimo ~25 s o finche' ha trovato 2 suore; poi invia `recenter` e `look` 0,0 e cammina in avanti (`move` x 0, y 1, 20/s) verso Santa Chiara finche' non arriva la fase `santa-chiara` (ne stampa il tempo). Allora rilascia il joystick (`move` 0,0) e aspetta la fase `fine` (chiusura: ~4 s dopo che Santa Chiara ha finito di parlare, piu' ~7 s di risalita): ricevuta quella esce con 0; con 1 dopo 240 s. All'ingresso invia `{t:'inizia'}` (come INIZIA) finche' lo schermo non passa a `stadio1`. L'opzione `--una` non esiste piu'.
 
 ## Parametro `?debug`
 
@@ -128,7 +156,7 @@ Per provare il microfono vero da telefono serve HTTPS (es. dopo il deploy, o un 
 - `?debug&scena=aula`: salta l'abbinamento (niente QR): si parte subito e si soffia col pulsante di debug.
 - Display, cartella **Stadio 2** (nel pannello dello stadio 1): pulsante **Vai al secondo stadio** (salta alla transizione con la nebbia fitta). `?debug&stadio=2` parte direttamente dallo stadio 2.
 - Display nello stadio 2: cartella **Stadio 2** con attrito, guadagno swipe, soglia velocita', velocita' di scurimento/schiarimento, **salita/discesa notte**, letture di velocita'/**Notte**/visti e i pulsanti **Salta alla fase B** e **Salta alla notte** (porta la notte a 1 e fa il cambio di stanza). `?debug&stadio=3` parte direttamente dalla terza stanza, di notte, con lo stadio 3 attivo (fase telefono `stadio3`). Le frecce **sinistra/destra** simulano gli swipe (ogni pressione aggiunge velocita', tenendole premute si ripete).
-- Display nello stadio 3: cartella **Stadio 3** con **velocita' camminata**, **distanza parlata Santa Chiara**, sensibilita', angolo del fascio, intensita' della torcia, tempo di rivelazione, letture **Trovate** e **Posizione**, pulsanti **Rivela tutte** e **Teletrasporta davanti a Santa Chiara** (mette il giocatore a ~75% di `speakDistance` da lei, quindi la fa parlare). Il mouse (tasto premuto e trascinamento) gira lo sguardo e **W/A/S/D** camminano.
+- Display nello stadio 3: cartella **Stadio 3** con **velocita' camminata**, **distanza parlata Santa Chiara**, sensibilita', angolo del fascio, intensita' della torcia, tempo di rivelazione, letture **Trovate** e **Posizione**, pulsanti **Rivela tutte**, **Vai alla chiusura** (salta alla fase 5: risalita luminosa e reset) e **Teletrasporta davanti a Santa Chiara** (mette il giocatore a ~75% di `speakDistance` da lei, quindi la fa parlare). Il mouse (tasto premuto e trascinamento) gira lo sguardo e **W/A/S/D** camminano.
 - `?debug&stadio=4` e' solo un alias di `?debug&stadio=3` (l'avvicinamento automatico non esiste piu'). Il pannello non ha piu' attese minima/massima ne' durata avvicinamento.
 - Telefono nello stadio 3: pulsante **Usa trascinamento** (sguardo col dito/mouse anche se c'e' il giroscopio).
 - Telefono: slider "livello finto" e pulsante "Avvia senza microfono"; nello stadio 2 i pulsanti **◀ swipe / swipe ▶** per provare col mouse.
@@ -142,8 +170,9 @@ Per provare il microfono vero da telefono serve HTTPS (es. dopo il deploy, o un 
 
 ## Struttura
 
+- `src/components/Logo.vue`, `LevelBadge.vue`: logo (maschera CSS) e badge dei livelli. `src/assets/logo-crypta.svg`, `public/fonts/`: logo e font.
 - `src/App.vue`: routing (`/`, `/c`, `/c/CODICE`).
-- `src/components/DisplayView.vue`: stanza, connessione e macchina a stati degli stadi (1 -> 2; lo stadio 3 e' dentro `Stadio2.vue`, che lo monta).
+- `src/components/DisplayView.vue`: stanza, connessione e macchina a stati degli stadi (1 -> 2 -> reset -> 1; lo stadio 3 e' dentro `Stadio2.vue`, che lo monta; a fine sessione genera un nuovo codice e si riconnette).
 - `src/components/Stadio2.vue`: stadio 2 sul display (seconda aula, nebbia che si dirada, cilindro, fisica, fasi A/B, didascalie, notte e terza stanza). `PairCard.vue`: QR e codice.
 - `src/components/Stadio3.vue`: stadio 3 (suore, torcia, sguardo, rivelazione, didascalie, camminata, Santa Chiara). `src/aula/suora.js`, `src/aula/santaChiara.js`: suora e Santa Chiara segnaposto. `src/orientation.js`: giroscopio -> yaw/pitch. `src/content/stadio3.js`: suore e parametri.
 - `src/aula/drum.js`: cilindro segnaposto. `src/content/stadio2.js`: didascalie e parametri dello stadio 2.
