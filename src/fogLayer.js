@@ -28,7 +28,9 @@ export function createFogLayer(container, params) {
     camera.updateProjectionMatrix()
     // dimensioni dell'area visibile sul piano z = 0
     const vh = 2 * Math.tan((FOV * Math.PI) / 360) * CAM_Z
-    fog.layout(vh * camera.aspect, vh)
+    // pixel (del buffer di disegno) per unita' di scena a distanza 1: serve alla dimensione dei granelli
+    const px = renderer.getDrawingBufferSize(new THREE.Vector2()).y / (2 * Math.tan((FOV * Math.PI) / 360))
+    fog.layout(vh * camera.aspect, vh, px)
   }
   resize()
   const ro = new ResizeObserver(resize)

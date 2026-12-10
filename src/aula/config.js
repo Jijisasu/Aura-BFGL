@@ -114,10 +114,11 @@ export const aulaConfig = {
         { scale: 1.6, rotYDeg: 0 },
       ],
     },
-    // livello 03: punti bianchi su nero. base = luminosita' al buio dell'aula; gain = forza del fascio; size = metri
+    // livello 03: punti bianchi su nero. base = luminosita' al buio dell'aula (quasi nera: il resto lo fa il fascio);
+    // gain = forza del fascio (contrasto); size = metri
     l3: {
-      base: 0.1,
-      gain: 1.7,
+      base: 0.02,
+      gain: 1.8,
       size: 0.022,
       grow: 0.3,
       ghost: { hidden: 0.0, gain: 1.1, size: 0.016 },

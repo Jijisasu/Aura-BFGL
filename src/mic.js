@@ -63,6 +63,9 @@ export async function startMic() {
   const binHz = ctx.sampleRate / analyser.fftSize
   const lowBins = Math.max(4, Math.min(freq.length, Math.round(1200 / binHz)))
   let level = 0
+  // rumore di fondo stimato (media a bassa frequenza, scala in dB 0..1): scende subito se l'ambiente si fa piu' silenzioso, sale
+  // molto piano. Si sottrae, cosi' un soffio normale supera la soglia anche in una stanza rumorosa.
+  let floor = -1
 
   return {
     // AudioContext condiviso: il telefono lo usa anche per riprodurre le voci (stesso contesto creato nel gesto INIZIA)
@@ -71,18 +74,20 @@ export async function startMic() {
     read() {
       analyser.getByteFrequencyData(freq)
       let e = 0
-      for (let i = 1; i < lowBins; i++) {
-        const v = freq[i] / 255
-        e += v * v
-      }
-      const low = e / (lowBins - 1) // energia a bassa frequenza (0..1)
+      for (let i = 1; i < lowBins; i++) e += freq[i] / 255
+      const lin = e / (lowBins - 1) // livello medio a bassa frequenza (scala dB lineare 0..1: il soffio e' rumore a banda larga)
 
       analyser.getFloatTimeDomainData(time)
       let s = 0
       for (let i = 0; i < time.length; i++) s += time[i] * time[i]
       const rms = Math.sqrt(s / time.length) // volume RMS
 
-      const raw = Math.min(1, low * 0.8 + Math.min(1, rms * 3) * 0.2)
+      if (floor < 0) floor = lin
+      else floor += (lin - floor) * (lin < floor ? 0.2 : 0.0003) // 0,0003 per lettura (20/s): ~+0,06 in 10 s di soffio continuo
+      floor = Math.min(0.45, floor)
+      const fromBands = Math.min(1, Math.max(0, (lin - floor - 0.04) / 0.4)) // 0 = fondo, ~1 = soffio forte
+      const fromRms = Math.min(1, rms * 5) * 0.8
+      const raw = Math.max(fromBands, fromRms)
       level += (raw - level) * (raw > level ? 0.5 : 0.12) // attacco rapido, rilascio lento
       return level
     },

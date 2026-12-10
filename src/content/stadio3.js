@@ -20,8 +20,9 @@ export const suore = [
 // ===== TESTI SEGNAPOSTO: SOSTITUIRE =====
 // Qui sotto ci sono 6 voci PROVVISORIE, ricavate dalle note del modellatore (aula_L3_info.json, ghost_placement). L'ordine e'
 // quello delle suore sopra (monaca_01 .. monaca_06). Sostituisci `titolo` e `testo` con i testi veri.
-// Frasi delle suore (popup, senza voce): assegnate in ORDINE DI SCOPERTA (la prima suora illuminata dice la prima frase, ecc.).
-// Le suore scoperte dopo l'ultima frase non mostrano popup.
+// Frasi delle suore (popup, senza voce): assegnate in ORDINE DI SCOPERTA (la prima suora illuminata dice la prima frase, ecc.) e
+// legate a quella suora; dopo l'ultima si riparte dalla prima (5a suora = frase 1, 6a = frase 2). Il popup ricompare ogni volta
+// che la suora rientra nel fascio.
 export const popupSuore = [
   { titolo: '', testo: 'Ero qui prima di te.' },
   { titolo: '', testo: 'Non avere paura del silenzio.' },
@@ -32,7 +33,8 @@ export const popupSuore = [
 export const fraseTelefono = 'Qualcuno ti aspetta in fondo. Tieni ferma la luce.'
 // comportamento dei popup: velocita' di scrittura (lettere al secondo), secondi con il testo completo prima della dissolvenza,
 // durata della dissolvenza, secondi fuori dal fascio dopo i quali il popup si spegne, distanza sopra la testa (px)
-export const popupTuning = { typeSpeed: 32, hold: 4, fade: 0.7, leaveAfter: 0.5, lift: 28 }
+// reenterDwell = secondi nel fascio dopo i quali il popup ricompare quando la suora rientra
+export const popupTuning = { typeSpeed: 32, hold: 4, fade: 0.7, leaveAfter: 0.5, lift: 28, reenterDwell: 0.4 }
 
 // SEGNAPOSTO (si usa solo se i modelli finali non si caricano: aula segnaposto con ingresso a z = +22, palco a z = -22).
 // La camera sta ferma a circa (0, 2.6, 0) e guarda verso il palco (-Z).
@@ -104,14 +106,20 @@ export const tuning = {
 
   // sguardo
   gyroSensitivity: 1, // moltiplicatore degli angoli ricevuti dal telefono
-  damp: 10, // smorzamento dell'orientamento della camera (piu' alto = piu' pronto)
+  // sguardo fluido: tempo di smorzamento critico (s; piu' basso = piu' pronto, piu' alto = piu' morbido) e zona morta (rad)
+  // sotto la quale le variazioni del giroscopio (tremolio) vengono ignorate
+  lookSmooth: 0.09,
+  lookDeadzone: 0.0012,
   pitchLimitDeg: 60, // su e giu' rispetto alla vista iniziale; l'imbardata (yaw) e' illimitata
   debugDragSensitivity: 0.004, // rad per pixel (trascinamento del mouse sul display, solo ?debug)
 
   // LANTERNA A PUNTI (modelli finali, livello 03): i punti dell'aula hanno un livello base al buio (config.finali.l3.base)
   // piu' il contributo del fascio. softness = quanto e' sfumato il bordo del cono (0 netto .. 1 tutto sfumato);
   // maxDist = portata (m) oltre la quale il fascio sfuma a zero; gain = forza del fascio sui punti dell'aula e sulle suore
-  beam: { softness: 0.65, maxDist: 9, gain: 1.1 },
+  // cono: bordo morbido (angolo) + attenuazione con la distanza. gain 1,8 = piu' contrasto: il buio resta quasi nero (aula base 0,02)
+  beam: { softness: 0.65, maxDist: 9, gain: 1.8 },
+  // cono di luce visibile (polvere nel fascio, additivo): opacita' massima. 0 = spento
+  coneOpacity: 0.3,
   // suore fantasma: base al buio (0 = invisibili finche' non le illumini), bagliore da rivelata (glowLit con il fascio sopra, un quarto a riposo),
   // e quanto si accendono mentre il fascio e' su di loro (prima di trovarle)
   ghost: { hidden: 0.0, glowLit: 0.4, focusBoost: 0.3 },

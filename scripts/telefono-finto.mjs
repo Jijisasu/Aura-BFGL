@@ -15,6 +15,10 @@
 // Voci: non riproduce audio. A {t:'play', id[, from, to, n]} risponde subito {t:'audio-started', id, late:0[, n]} e, dopo la
 // durata della clip (o del tratto to - from), {t:'audio-ended', id[, n]} (src/content/voci.js); {t:'stop'} annulla. Soffia solo quando il suggerimento dice di soffiare
 // (il display comunque ignora il soffio finche' e' disabilitato).
+// Messaggi nuovi: {t:'skippable', on, kind} (il display dice che c'e' una voce o un testo da saltare: il telefono vero mostra il
+// pulsante "Salta" e al tocco invia {t:'salta'}). Questo script li ignora (non invia mai 'salta'): la storia procede da sola.
+// Con --salta invia {t:'salta'} una volta ogni volta che 'skippable' diventa on (per provare il salto di tutte le voci).
+// La fase B si riconosce ancora dal suggerimento "Più veloce!" (il telefono vero mostra "Swipa veloce, sempre più veloce!").
 // Serve Node 24 (WebSocket globale).
 
 import { vociById } from '../src/content/voci.js'
@@ -181,6 +185,10 @@ function connect() {
       return
     }
     if (m.t === 'progress') return
+    if (m.t === 'skippable') {
+      if (argv.includes('--salta') && m.on) setTimeout(() => send({ t: 'salta' }), 600)
+      return
+    }
     if (m.t === 'speed') {
       if (Date.now() - lastSpeedLog > 1000) {
         lastSpeedLog = Date.now()

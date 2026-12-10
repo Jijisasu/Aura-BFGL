@@ -5,10 +5,16 @@
 //                        per volta, guidata dal soffio); `n` e' un numero progressivo che il telefono rimanda indietro
 //   telefono -> display: {t:'audio-started', id, late[, n]} (late = secondi di ritardo, p.es. file ancora in decodifica)
 //                        {t:'audio-ended', id[, n]} (fine naturale)
+//                        {t:'salta'} (pulsante "Salta" del telefono: ferma la clip che suona come se fosse finita; i popup delle
+//                        suore li completa Stadio3)
+//   display -> telefono: {t:'skippable', on, kind} (on = c'e' qualcosa da saltare: kind 'voce' = una clip suona, 'popup' = una
+//                        suora sta scrivendo il testo; il telefono mostra o nasconde "Salta"). Si invia solo quando cambia (lo
+//                        spegnimento con 150 ms di ritardo, per non far lampeggiare il pulsante tra un tratto e l'altro) e a ogni
+//                        (ri)connessione del telefono.
 // L'orologio dei sottotitoli parte quando il display invia 'play' e si corregge con `late`. Una clip (o un tratto) si
 // considera finita alla sua fine + 0,3 s anche se il telefono non risponde: il display non resta mai bloccato.
 // In ?debug il pannello puo' far suonare le clip anche sul display (HTMLAudioElement, anche per i tratti).
-import { reactive } from 'vue'
+import { reactive, watch } from 'vue'
 import { vociById, subtitleOffset, subtitleHold } from './content/voci.js'
 
 const END_GRACE = 0.3 // s oltre la durata prima di dare la clip per finita
@@ -35,6 +41,32 @@ export function createVoice(net, { debug = false } = {}) {
   let timer = 0
   let key = 0
   let seq = 0 // numero progressivo dei tratti (play con from/to)
+  let extraSkippable = false // altro da saltare oltre alle clip (popup delle suore che si scrivono)
+  let sentSkip = { on: false, kind: '' }
+  let skipTimer = 0
+
+  // aggiorna il telefono su cosa si puo' saltare
+  function syncSkippable(force = false) {
+    clearTimeout(skipTimer)
+    skipTimer = 0
+    const kind = cur ? 'voce' : extraSkippable ? 'popup' : ''
+    const on = kind !== ''
+    if (!force && on === sentSkip.on && kind === sentSkip.kind) return
+    if (!on && sentSkip.on && !force) {
+      // spegnimento ritardato: se nel frattempo riparte qualcosa non si invia nulla
+      skipTimer = setTimeout(() => {
+        skipTimer = 0
+        const k2 = cur ? 'voce' : extraSkippable ? 'popup' : ''
+        if (k2 === '') {
+          sentSkip = { on: false, kind: '' }
+          net.send({ t: 'skippable', on: false, kind: '' })
+        } else syncSkippable()
+      }, 150)
+      return
+    }
+    sentSkip = { on, kind }
+    net.send({ t: 'skippable', on, kind })
+  }
 
   // posizione nella clip (s): per un tratto parte da `from`
   const clock = () => cur.from + (performance.now() - cur.t0) / 1000 - cur.late
@@ -61,6 +93,7 @@ export function createVoice(net, { debug = false } = {}) {
       c.el.src = ''
     }
     if (sendStop) net.send({ t: 'stop' })
+    syncSkippable()
     c.resolve(completed)
   }
 
@@ -93,6 +126,7 @@ export function createVoice(net, { debug = false } = {}) {
       const n = seg >= 0 ? ++seq : undefined
       cur = { id, clip: { ...clip, hold: subtitleHold }, t0: performance.now(), late: 0, resolve, el: null, lineIdx: -2, from: span.from, to: span.to, n, seg, elTimer: 0 }
       state.id = id
+      syncSkippable()
       if (seg >= 0) {
         const r = (x) => Math.round(x * 1000) / 1000
         net.send({ t: 'play', id, from: r(span.from), to: r(span.to), n })
@@ -130,7 +164,20 @@ export function createVoice(net, { debug = false } = {}) {
     if (cur) close(true, { sendStop: true })
   }
 
+  // un'altra fonte di "cose da saltare" (i popup delle suore): Stadio3 la accende mentre un testo si sta scrivendo
+  function setExtraSkippable(on) {
+    on = !!on
+    if (on === extraSkippable) return
+    extraSkippable = on
+    syncSkippable()
+  }
+
+  const stopPeerWatch = watch(net.peer, (v) => v && syncSkippable(true))
+
   const offs = [
+    net.on('salta', () => {
+      if (cur) skip() // come se la clip fosse finita: chi aspettava prosegue (intro -> L1, tratto -> il prossimo, ecc.)
+    }),
     net.on('audio-started', (m) => {
       if (!cur || m.id !== cur.id || m.n !== cur.n) return
       const late = Number(m.late)
@@ -143,6 +190,8 @@ export function createVoice(net, { debug = false } = {}) {
 
   function dispose() {
     close(false, { sendStop: true })
+    clearTimeout(skipTimer)
+    stopPeerWatch()
     offs.forEach((off) => off())
   }
 
@@ -162,6 +211,7 @@ export function createVoice(net, { debug = false } = {}) {
     playSegment,
     stop,
     skip,
+    setExtraSkippable,
     dispose,
     addToPane,
     get playing() {

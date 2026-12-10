@@ -2,7 +2,32 @@ import * as THREE from 'three'
 
 export const MAX_FOG = 420
 
-// Texture morbida (grigio-azzurro chiaro) per i singoli sprite di nebbia
+export const MOTES = 2200 // granelli di polvere fini (THREE.Points)
+
+// Rumore di valore (cella intera casuale + interpolazione): serve a rendere la nebbia granulosa e non liscia
+function valueNoise(size, cell, rnd) {
+  const n = Math.ceil(size / cell) + 2
+  const g = new Float32Array(n * n)
+  for (let i = 0; i < g.length; i++) g[i] = rnd()
+  return (x, y) => {
+    const fx = x / cell
+    const fy = y / cell
+    const ix = Math.floor(fx)
+    const iy = Math.floor(fy)
+    let tx = fx - ix
+    let ty = fy - iy
+    tx = tx * tx * (3 - 2 * tx)
+    ty = ty * ty * (3 - 2 * ty)
+    const a = g[iy * n + ix]
+    const b = g[iy * n + ix + 1]
+    const c = g[(iy + 1) * n + ix]
+    const d = g[(iy + 1) * n + ix + 1]
+    return a + (b - a) * tx + (c - a) * ty + (a - b - c + d) * tx * ty
+  }
+}
+
+// Texture morbida (grigio-azzurro chiaro) per i singoli sprite di nebbia, con grana: due ottave di rumore a frequenza alta
+// (celle di ~6 px e ~2 px) e un po' di grana per pixel modulano l'opacita' del gradiente.
 function makeFogTexture() {
   const s = 128
   const cv = document.createElement('canvas')
@@ -15,6 +40,17 @@ function makeFogTexture() {
   g.addColorStop(1, 'rgba(205,213,223,0)')
   ctx.fillStyle = g
   ctx.fillRect(0, 0, s, s)
+  const img = ctx.getImageData(0, 0, s, s)
+  const n1 = valueNoise(s, 6, Math.random)
+  const n2 = valueNoise(s, 2.2, Math.random)
+  for (let y = 0; y < s; y++) {
+    for (let x = 0; x < s; x++) {
+      const k = (y * s + x) * 4
+      const m = 0.55 + 0.9 * n1(x, y) * 0.5 + 0.7 * n2(x, y) * 0.35 + (Math.random() - 0.5) * 0.28
+      img.data[k + 3] = Math.max(0, Math.min(255, img.data[k + 3] * m))
+    }
+  }
+  ctx.putImageData(img, 0, 0)
   const tex = new THREE.CanvasTexture(cv)
   tex.colorSpace = THREE.SRGBColorSpace
   return tex
@@ -26,6 +62,25 @@ export function createFog() {
   const tex = makeFogTexture()
   const parts = []
 
+  // Grana in spazio schermo: l'opacita' di ogni sprite e' modulata da un rumore a pixel (stesso per tutti gli sprite, quindi
+  // non si "media" quando si sovrappongono) che cambia ~12 volte al secondo. Meno liscia, piu' pulviscolare.
+  const grain = { uSeed: { value: 0 }, uGrain: { value: 0.55 } }
+  const onBeforeCompile = (shader) => {
+    shader.uniforms.uSeed = grain.uSeed
+    shader.uniforms.uGrain = grain.uGrain
+    shader.fragmentShader =
+      'uniform float uSeed;\nuniform float uGrain;\n' +
+      'float h21(vec2 p){ return fract(sin(dot(p, vec2(12.9898, 78.233)) + uSeed) * 43758.5453); }\n' +
+      shader.fragmentShader.replace(
+        '#include <opaque_fragment>',
+        `float gFine = h21(floor(gl_FragCoord.xy * 0.7));
+        float gMid = h21(floor(gl_FragCoord.xy / 3.0) + 17.0);
+        diffuseColor.a *= clamp(1.0 + uGrain * ((gFine - 0.5) * 1.5 + (gMid - 0.5) * 0.9), 0.0, 2.0);
+        #include <opaque_fragment>`
+      )
+  }
+  const customKey = () => 'fog-grain'
+
   for (let i = 0; i < MAX_FOG; i++) {
     const mat = new THREE.SpriteMaterial({
       map: tex,
@@ -35,6 +90,8 @@ export function createFog() {
       fog: false,
       rotation: Math.random() * Math.PI * 2,
     })
+    mat.onBeforeCompile = onBeforeCompile
+    mat.customProgramCacheKey = customKey
     const sprite = new THREE.Sprite(mat)
     group.add(sprite)
     parts.push({
@@ -49,11 +106,81 @@ export function createFog() {
     })
   }
 
+  // --- Granelli di polvere: tanti puntini morbidi e minuscoli che si muovono piano con una lieve turbolenza e un po' di
+  // parallasse (quelli piu' vicini alla camera scorrono piu' veloci e sono piu' grandi). Visibili nella nebbia, sfumano
+  // quando la nebbia si dirada (uFade). Posizione calcolata nel vertex shader: nessun costo per frame in JS.
+  const mGeo = new THREE.BufferGeometry()
+  const mPos = new Float32Array(MOTES * 3)
+  const mSeed = new Float32Array(MOTES * 4)
+  for (let i = 0; i < MOTES; i++) {
+    mPos[i * 3] = Math.random() - 0.5 // x, y in una scatola unitaria (poi scalata a tutto lo schermo)
+    mPos[i * 3 + 1] = Math.random() - 0.5
+    mPos[i * 3 + 2] = -3 + Math.random() * 9 // z: da dietro la nebbia fin quasi alla camera (z = 10)
+    mSeed[i * 4] = Math.random()
+    mSeed[i * 4 + 1] = Math.random()
+    mSeed[i * 4 + 2] = Math.random()
+    mSeed[i * 4 + 3] = Math.random()
+  }
+  mGeo.setAttribute('position', new THREE.BufferAttribute(mPos, 3))
+  mGeo.setAttribute('aSeed', new THREE.BufferAttribute(mSeed, 4))
+  const mMat = new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    depthTest: false,
+    uniforms: { uTime: { value: 0 }, uFade: { value: 1 }, uPx: { value: 700 }, uBox: { value: new THREE.Vector2(16, 9) } },
+    vertexShader: /* glsl */ `
+      attribute vec4 aSeed;
+      uniform float uTime;
+      uniform float uPx;
+      uniform vec2 uBox;
+      varying float vA;
+      varying float vTone;
+      void main() {
+        float par = 0.35 + (position.z + 3.0) / 9.0 * 1.3;            // parallasse: vicino = piu' veloce
+        float t = uTime * (0.6 + aSeed.w * 0.8);
+        vec2 q = position.xy;
+        // deriva lenta (orizzontale e leggermente verso l'alto) con avvolgimento nella scatola
+        q.x += t * 0.0045 * par + sin(t * 0.21 + aSeed.x * 40.0) * 0.012;
+        q.y += t * 0.0030 * par * (aSeed.y - 0.35) + cos(t * 0.17 + aSeed.y * 40.0) * 0.010;
+        // turbolenza fine
+        q.x += sin(t * 0.9 + aSeed.y * 31.0) * 0.004 + sin(t * 2.3 + aSeed.z * 17.0) * 0.0016;
+        q.y += cos(t * 0.8 + aSeed.x * 27.0) * 0.004 + cos(t * 2.1 + aSeed.w * 13.0) * 0.0016;
+        q = fract(q + 0.5) - 0.5;
+        vec3 p = vec3(q * uBox * 1.1 * (10.0 - position.z) / 10.0, position.z); // la scatola si restringe verso la camera: riempie sempre lo schermo
+        vec4 mv = modelViewMatrix * vec4(p, 1.0);
+        float size = (0.016 + aSeed.z * aSeed.z * 0.05);               // unita' di scena
+        gl_PointSize = clamp(size * uPx / max(-mv.z, 0.5), 1.3, 8.0);
+        vA = (0.2 + 0.55 * aSeed.x * aSeed.x) * mix(0.6, 1.0, step(0.45, aSeed.y));
+        vTone = step(0.45, aSeed.y);
+        gl_Position = projectionMatrix * mv;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform float uFade;
+      varying float vA;
+      varying float vTone;
+      void main() {
+        vec2 c = gl_PointCoord - 0.5;
+        float r2 = dot(c, c);
+        if (r2 > 0.25) discard;
+        float a = (1.0 - smoothstep(0.02, 0.25, r2)) * vA * uFade;
+        vec3 col = mix(vec3(0.42, 0.47, 0.54), vec3(0.98, 0.99, 1.0), vTone); // granelli scuri e chiari sulla nebbia
+        gl_FragColor = vec4(col, a);
+      }
+    `,
+  })
+  const motes = new THREE.Points(mGeo, mMat)
+  motes.frustumCulled = false
+  motes.renderOrder = 5
+  group.add(motes)
+
   let clear = 0 // 0 = nebbia piena, 1 = dissolta
   const tmp = new THREE.Vector3()
 
   // Distribuisce la nebbia su tutta l'area visibile (w x h in unita' di scena)
-  function layout(w, h) {
+  function layout(w, h, pxPerUnit = 700) {
+    mMat.uniforms.uBox.value.set(w, h)
+    mMat.uniforms.uPx.value = pxPerUnit
     const big = Math.max(w, h)
     for (const q of parts) {
       const size = big * (0.28 + q.unit * 0.3)
@@ -74,6 +201,11 @@ export function createFog() {
     const damp = Math.exp(-1.1 * dt)
     const pull = 1 - Math.exp(-back * dt)
     const opacity = p.opacity * (1 - 0.94 * clear)
+    // polvere: scorre con il tempo, svanisce con la nebbia
+    mMat.uniforms.uTime.value = time
+    mMat.uniforms.uFade.value = Math.max(0, 1 - clear * 1.15)
+    grain.uSeed.value = Math.floor(time * 12) * 1.37
+    grain.uGrain.value = 0.55 * (1 - 0.7 * clear)
 
     for (let i = 0; i < MAX_FOG; i++) {
       const q = parts[i]
@@ -122,6 +254,8 @@ export function createFog() {
     dispose() {
       tex.dispose()
       parts.forEach((q) => q.sprite.material.dispose())
+      mGeo.dispose()
+      mMat.dispose()
     },
   }
 }

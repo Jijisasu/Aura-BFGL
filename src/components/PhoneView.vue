@@ -35,6 +35,21 @@ const waiting = computed(() => ['fine-stadio1', 'stadio2-attesa'].includes(phase
 const inStage3 = computed(() => phase.value === 'stadio3' || phase.value === 'santa-chiara')
 const found = ref(0) // stadio 3: suore trovate 0..6
 const inStage2 = computed(() => phase.value.includes('stadio2'))
+// Stadio 2, fase B (il display invia hint "Più veloce!"): istruzione grande "Swipa veloce" con barra della velocita'
+const fastMode = computed(() => inStage2.value && !waiting.value && hint.value.startsWith('Più veloce'))
+const speedOk = computed(() => speed.value >= 0.95) // la velocita' basta a far scendere la notte
+const speedLabel = computed(() => (speedOk.value ? 'Così! Continua!' : 'Più veloce!'))
+// "Salta": il display dice se c'e' una voce che suona o un testo che si scrive ({t:'skippable', on, kind}); il tocco invia {t:'salta'}
+const skippable = ref(false)
+net.on('skippable', (m) => {
+  skippable.value = !!m.on
+})
+function salta() {
+  if (!skippable.value) return
+  net.send({ t: 'salta' })
+  skippable.value = false // nasconde subito; il display lo riaccende se resta altro da saltare
+  audio.stop()
+}
 const onSync = computed(() => !started.value && ['ingresso', 'intro', 'stadio1'].includes(phase.value))
 
 // Voci: il telefono riproduce l'audio comandato dal display ({t:'play', id} / {t:'stop'}), vedi src/phoneAudio.js.
@@ -186,7 +201,10 @@ function endSession() {
 net.on('phase', (m) => {
   if (ended.value) return
   phase.value = m.phase
-  if (m.phase === 'fine') return endSession()
+  if (m.phase === 'fine') {
+    skippable.value = false
+    return endSession()
+  }
   if (m.phase === 'stadio3') needRef = true // il riferimento del giroscopio si prende all'inizio dello stadio 3
   if (m.phase === 'fine-stadio1' || m.phase === 'stadio3' || m.phase === 'santa-chiara' || m.phase.includes('stadio2')) stopAll()
   else if ((m.phase === 'stadio1' || m.phase === 'intro') && started.value && !timer) {
@@ -250,11 +268,15 @@ function onUp(e) {
 }
 
 // --- Stadio 3: sguardo ---
-// Giroscopio: alpha/beta/gamma -> yaw/pitch (src/orientation.js), RELATIVI a un riferimento preso all'avvio o con
-// "Stabilizza". Si invia {t:'look', yaw, pitch} (radianti, yaw positivo = a sinistra) a ~30/s, solo se cambia.
+// Giroscopio: alpha/beta/gamma -> quaternione -> yaw/pitch (src/orientation.js, tiene conto dell'angolo dello schermo), RELATIVI
+// a un riferimento preso all'avvio o con "Stabilizza". L'evento deviceorientation salva solo l'ultima lettura; un ciclo
+// requestAnimationFrame la elabora e invia {t:'look', yaw, pitch} (radianti, yaw positivo = a sinistra) a ritmo costante
+// (~60/s, mai meno di 30/s: si invia ogni frame con una variazione, e comunque almeno ogni 33 ms). Lo yaw e' "srotolato"
+// (continuo, senza salti a +-180 gradi) e quando il telefono punta quasi in verticale (yaw instabile) si tiene l'ultimo.
 // Senza eventi entro 1,5 s (o permesso negato) si passa al trascinamento sullo schermo (0,005 rad/px).
-const LOOK_MS = 33
-const LOOK_EPS = 0.002
+const LOOK_MIN_MS = 15 // intervallo minimo tra due invii (~60/s al massimo)
+const LOOK_KEEPALIVE_MS = 33 // ... e massimo (~30/s) anche se la variazione e' minima
+const LOOK_EPS = 0.0004
 const DRAG_SENS = 0.005
 const lookMode = ref('start') // start | gyro | drag
 const lookStarting = ref(false)
@@ -262,7 +284,7 @@ const lookNote = ref('')
 let gyroOn = false
 let refYaw = 0
 let refPitch = 0
-let curYaw = 0 // ultima lettura assoluta
+let curYaw = 0 // ultima lettura assoluta (yaw srotolato)
 let curPitch = 0
 let haveReading = false
 let needRef = true
@@ -271,12 +293,22 @@ let dragPitch = 0
 let lastSent = { yaw: NaN, pitch: NaN }
 let lastLookAt = 0
 let gyroTimer = 0
+let lookRaf = 0
+let lastEvent = null // { alpha, beta, gamma }: ultima lettura grezza
+let eventDirty = false
+let prevRawYaw = null
+let yawUnwrapped = 0
 
 function sendLook(yaw, pitch, force = false) {
   if (!inStage3.value) return // il giroscopio puo' essere gia' attivo (INIZIA) ma lo sguardo serve solo nello stadio 3
   const now = performance.now()
-  if (!force && now - lastLookAt < LOOK_MS) return
-  if (!force && Math.abs(wrapAngle(yaw - lastSent.yaw)) < LOOK_EPS && Math.abs(pitch - lastSent.pitch) < LOOK_EPS) return
+  if (!force) {
+    const dt = now - lastLookAt
+    if (dt < LOOK_MIN_MS) return
+    const same = Math.abs(wrapAngle(yaw - lastSent.yaw)) < LOOK_EPS && Math.abs(pitch - lastSent.pitch) < LOOK_EPS
+    if (same && dt < LOOK_KEEPALIVE_MS) return
+    if (same && lookMode.value === 'gyro' && dt < 250) return // fermo: niente flusso inutile
+  }
   lastLookAt = now
   lastSent = { yaw, pitch }
   net.send({ t: 'look', yaw: Math.round(yaw * 1e4) / 1e4, pitch: Math.round(pitch * 1e4) / 1e4 })
@@ -284,23 +316,41 @@ function sendLook(yaw, pitch, force = false) {
 
 function onDeviceOrientation(e) {
   if (e.alpha == null || e.beta == null || e.gamma == null) return
-  const angle = screen.orientation?.angle ?? window.orientation ?? 0
-  const { yaw, pitch } = orientationToLook(e.alpha, e.beta, e.gamma, angle)
-  curYaw = yaw
-  curPitch = pitch
+  lastEvent = { alpha: e.alpha, beta: e.beta, gamma: e.gamma }
+  eventDirty = true
   haveReading = true
   if (lookMode.value !== 'gyro') lookMode.value = 'gyro'
+}
+
+// elabora l'ultima lettura: quaternione -> yaw/pitch, yaw continuo, riferimento, invio
+function processLook() {
+  if (!lastEvent || !eventDirty) return
+  eventDirty = false
+  const angle = screen.orientation?.angle ?? window.orientation ?? 0
+  let { yaw, pitch } = orientationToLook(lastEvent.alpha, lastEvent.beta, lastEvent.gamma, angle)
+  if (Math.abs(pitch) > 1.5 && prevRawYaw !== null) yaw = prevRawYaw // quasi in verticale lo yaw e' instabile: si tiene l'ultimo
+  yawUnwrapped = prevRawYaw === null ? yaw : yawUnwrapped + wrapAngle(yaw - prevRawYaw)
+  prevRawYaw = yaw
+  curYaw = yawUnwrapped
+  curPitch = pitch
   if (needRef) {
-    refYaw = yaw
-    refPitch = pitch
+    refYaw = curYaw
+    refPitch = curPitch
     needRef = false
   }
-  sendLook(wrapAngle(yaw - refYaw), pitch - refPitch)
+  sendLook(wrapAngle(curYaw - refYaw), curPitch - refPitch)
+}
+
+function lookLoop() {
+  lookRaf = requestAnimationFrame(lookLoop)
+  if (inStage3.value) processLook()
 }
 
 function stopGyro() {
   if (gyroOn) window.removeEventListener('deviceorientation', onDeviceOrientation)
   gyroOn = false
+  cancelAnimationFrame(lookRaf)
+  lookRaf = 0
   clearTimeout(gyroTimer)
 }
 
@@ -332,8 +382,11 @@ function requestGyroPermission() {
 function attachGyro(withFallback) {
   haveReading = false
   needRef = true
+  prevRawYaw = null
+  eventDirty = false
   window.addEventListener('deviceorientation', onDeviceOrientation)
   gyroOn = true
+  if (!lookRaf) lookRaf = requestAnimationFrame(lookLoop)
   clearTimeout(gyroTimer)
   if (withFallback) {
     gyroTimer = setTimeout(() => {
@@ -490,7 +543,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <main class="phone" :class="{ s2: !ended && ((inStage2 && !waiting) || inStage3), s3: !ended && inStage3 }">
+  <main class="phone" :class="{ s2: !ended && ((inStage2 && !waiting) || inStage3), s3: !ended && inStage3, hasSalta: skippable }">
     <!-- FASE 05: sessione conclusa -->
     <template v-if="ended">
       <Logo class="endlogo" width="min(46vw, 200px)" />
@@ -554,7 +607,12 @@ onBeforeUnmount(() => {
 
       <!-- FASE 03: swipe -->
       <template v-else-if="inStage2">
-        <p v-if="hint" class="label hintline">{{ hint }}</p>
+        <div v-if="fastMode" class="fast">
+          <h1 class="title fasttitle">Swipa veloce, sempre più veloce!</h1>
+          <div class="fastbar" :class="{ ok: speedOk }" aria-hidden="true"><i :style="{ width: speed * 100 + '%' }"></i></div>
+          <p class="fastlabel" :class="{ ok: speedOk }" role="status">{{ speedLabel }}</p>
+        </div>
+        <p v-else-if="hint" class="label hintline">{{ hint }}</p>
         <div
           class="pad"
           :class="{ touching }"
@@ -564,18 +622,23 @@ onBeforeUnmount(() => {
           @pointercancel.prevent="onUp"
           @contextmenu.prevent
         >
-          <span class="arrows" aria-hidden="true">← swipe →</span>
-          <span class="padnote">impulso → rotazione della ruota</span>
+          <div v-if="fastMode" class="swipeanim" aria-hidden="true">
+            <svg viewBox="0 0 160 48" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M10 24h140M32 8 10 24l22 16M128 8l22 16-22 16" />
+            </svg>
+            <i class="finger"></i>
+          </div>
+          <span v-else class="arrows" aria-hidden="true">← swipe →</span>
+          <span v-if="!fastMode" class="padnote">impulso → rotazione della ruota</span>
         </div>
-        <div class="story">
+        <div v-if="!fastMode" class="story">
           <span class="label">Storia {{ Math.min(3, seen + 1) }} / 3</span>
           <div class="dots" aria-label="Storie viste">
             <i v-for="n in 3" :key="n" :class="{ on: seen >= n }"></i>
           </div>
         </div>
-        <button class="skip" type="button" :disabled="!canSkip" @click="skip">Skip</button>
-        <div v-if="seen === 3" class="speed" aria-hidden="true"><i :style="{ width: speed * 100 + '%' }"></i></div>
-        <p class="note">swipe veloce = ribaltamento</p>
+        <button v-if="!fastMode" class="skip" type="button" :disabled="!canSkip" @click="skip">Skip</button>
+        <p v-if="!fastMode" class="note">swipe veloce = ribaltamento</p>
         <div v-if="debug" class="swipes">
           <button type="button" @click="testSwipe(-2)">◀ swipe</button>
           <button type="button" @click="testSwipe(2)">swipe ▶</button>
@@ -614,6 +677,9 @@ onBeforeUnmount(() => {
           <div class="meter" aria-hidden="true"><i :style="{ width: shownLevel * 100 + '%' }"></i></div>
         </div>
       </template>
+
+      <!-- "Salta": voce che suona o testo che si scrive sul display -->
+      <button v-if="skippable" class="salta" :class="{ top: inStage3 }" type="button" @click="salta">Salta ›</button>
 
       <label v-if="debug && !inStage2" class="slider">
         livello finto: {{ fakeLevel.toFixed(2) }}
@@ -999,5 +1065,120 @@ onBeforeUnmount(() => {
 }
 .slider input {
   width: 100%;
+}
+.phone:not(.s3) .slider {
+  bottom: calc(env(safe-area-inset-bottom) + 78px); /* sopra "Salta" (solo debug) */
+}
+/* "Salta": pillola piccola in basso al centro; nello stadio 3 (joystick in basso al centro) va in alto a sinistra */
+.salta {
+  position: absolute;
+  left: 50%;
+  bottom: calc(env(safe-area-inset-bottom) + 18px);
+  transform: translateX(-50%);
+  z-index: 3;
+  padding: 11px 26px;
+  font-size: 13px;
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  color: #2f3943;
+  background: rgba(255, 255, 255, 0.82);
+  border: 1.5px solid #2f3943;
+  border-radius: 999px;
+  box-shadow: 0 2px 8px rgba(47, 57, 67, 0.2);
+  animation: saltain 0.25s ease-out;
+}
+.salta.top {
+  left: 12px;
+  right: auto;
+  top: calc(env(safe-area-inset-top) + 8px);
+  bottom: auto;
+  transform: none;
+}
+@keyframes saltain {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+.phone.s2.hasSalta:not(.s3) {
+  padding-bottom: calc(env(safe-area-inset-bottom) + 72px);
+}
+
+/* Stadio 2, fase B: istruzione "Swipa veloce" */
+.fast {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+}
+.fasttitle {
+  font-size: clamp(28px, 8.6vw, 42px);
+}
+.fastbar {
+  width: min(86vw, 360px);
+  height: 22px;
+  overflow: hidden;
+  background: rgba(47, 57, 67, 0.15);
+  border: 1.5px solid rgba(47, 57, 67, 0.45);
+  border-radius: 999px;
+}
+.fastbar i {
+  display: block;
+  height: 100%;
+  background: #c9822e;
+  border-radius: 999px;
+  transition: width 0.12s linear, background 0.25s;
+}
+.fastbar.ok i {
+  background: #4a7a5c;
+}
+.fastlabel {
+  margin: 0;
+  min-height: 1.2em;
+  font-family: var(--font-serif);
+  font-size: clamp(24px, 7vw, 34px);
+  color: #a0602a;
+}
+.fastlabel.ok {
+  color: #3d6b50;
+}
+.swipeanim {
+  position: relative;
+  width: min(70vw, 280px);
+  color: rgba(47, 57, 67, 0.75);
+}
+.swipeanim svg {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+.swipeanim .finger {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 34px;
+  height: 34px;
+  margin: -17px 0 0 -17px;
+  background: #2f3943;
+  border-radius: 50%;
+  box-shadow: 0 0 0 8px rgba(47, 57, 67, 0.15);
+  animation: dito 0.7s ease-in-out infinite alternate;
+}
+@keyframes dito {
+  from {
+    transform: translateX(-38%);
+  }
+  to {
+    transform: translateX(38%);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .swipeanim .finger {
+    animation-duration: 1.6s;
+  }
 }
 </style>

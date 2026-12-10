@@ -6,7 +6,7 @@ import * as THREE from 'three'
 //   luminosita = colore * (base + gain * fascio)
 // dove `fascio` (0..1) e' un cono attorno alla direzione della camera (la lanterna e' il telefono = la camera),
 // morbido sia ai bordi (angolo) sia in lontananza. `base` e' il livello "al buio": per l'aula e' basso (si intuisce la
-// sala), per le suore e' ~0 (invisibili finche' non le illumini). In uscita si converte con pow(1/2.2).
+// sala), per le suore e' ~0 (invisibili finche' non le illumini). In uscita si converte con pow(1/1.8) (meno schiarente di 1/2.2: il buio resta nero).
 
 // uniformi condivise da tutti i materiali di punti (le aggiorna Stadio3 e scene.js a ogni frame)
 export const beamUniforms = {
@@ -52,8 +52,11 @@ void main() {
   vec3 d = wp.xyz - uCamPos;
   float dist = length(d);
   float c = dot(d / max(dist, 0.0001), uDir);
+  // cono: caduta angolare morbida dal centro al bordo (smoothstep al quadrato = picco al centro) e attenuazione con la
+  // distanza (legge quadratica smorzata) piu' una chiusura netta alla portata massima
   float cone = smoothstep(uCosOut, uCosIn, c);
-  float fall = 1.0 - smoothstep(uMaxDist * 0.3, uMaxDist, dist);
+  cone = cone * cone * (1.6 - 0.6 * cone);
+  float fall = (1.0 - smoothstep(uMaxDist * 0.35, uMaxDist, dist)) * (1.0 / (1.0 + 0.012 * dist * dist)) * 1.15;
   float beam = cone * fall;
   float halo = 0.0;
   if (uHaloR.x > 0.0) {
@@ -63,7 +66,8 @@ void main() {
   float lin = color.r;
   float b = lin * (uBase + uGain * beam);
   b *= 1.0 + halo * (uPulse * 0.9);
-  vB = b;
+  // limite morbido: i picchi si schiacciano verso 1 senza tagli netti, il buio resta quasi nero
+  vB = 1.0 - exp(-1.35 * b);
   float px = uSize * uScale / max(-mv.z, 0.05);
   px *= 1.0 + uGrow * beam + halo * uPulse * 0.5;
   gl_PointSize = clamp(px, uMinPx, uMaxPx);
@@ -78,7 +82,7 @@ void main() {
   float r2 = dot(q, q);
   if (r2 > 0.25) discard;
   float a = 1.0 - smoothstep(0.12, 0.25, r2);
-  float g = pow(clamp(vB, 0.0, 1.0), 1.0 / 2.2);
+  float g = pow(clamp(vB, 0.0, 1.0), 1.0 / 1.8);
   gl_FragColor = vec4(vec3(g) * a, 1.0);
 }
 `
@@ -145,4 +149,92 @@ export function applyDust(root, { opacity = 0.18, size = 0.02 } = {}) {
     mats.push(m)
   })
   return mats
+}
+
+// ---------------- cono di luce visibile ----------------
+// Cono APERTO additivo (depthWrite false) attaccato alla camera: apice appena sotto l'occhio, asse lungo la direzione dello
+// sguardo (-Z della camera), semi-apertura = quella del fascio che rivela i punti. Dalla camera si vedono le sue pareti
+// interne a incidenza radente: l'alpha scende con la lunghezza (lontano = piu' tenue), verso il bordo del cono (effetto
+// "fresnel": le pareti viste di taglio sfumano) e vicino all'apice, con un velo di rumore lento che fa "polvere nella luce".
+const CONE_VERT = /* glsl */ `
+varying vec3 vPos;
+varying vec3 vN;
+varying vec3 vView;
+varying float vT;
+uniform float uLen;
+void main() {
+  vec4 mv = modelViewMatrix * vec4(position, 1.0);
+  vPos = (modelMatrix * vec4(position, 1.0)).xyz;
+  vN = normalize(normalMatrix * normal);
+  vView = normalize(-mv.xyz);
+  vT = clamp(-position.z, 0.0, 1.0); // 0 all'apice, 1 alla base (la geometria e' normalizzata, la scala e' nel mesh)
+  gl_Position = projectionMatrix * mv;
+}
+`
+
+const CONE_FRAG = /* glsl */ `
+uniform float uOpacity;
+uniform float uTime;
+varying vec3 vPos;
+varying vec3 vN;
+varying vec3 vView;
+varying float vT;
+float hash(vec3 p) {
+  p = fract(p * 0.3183099 + 0.1);
+  p *= 17.0;
+  return fract(p.x * p.y * p.z * (p.x + p.y + p.z));
+}
+float vnoise(vec3 x) {
+  vec3 i = floor(x);
+  vec3 f = fract(x);
+  f = f * f * (3.0 - 2.0 * f);
+  return mix(
+    mix(mix(hash(i), hash(i + vec3(1, 0, 0)), f.x), mix(hash(i + vec3(0, 1, 0)), hash(i + vec3(1, 1, 0)), f.x), f.y),
+    mix(mix(hash(i + vec3(0, 0, 1)), hash(i + vec3(1, 0, 1)), f.x), mix(hash(i + vec3(0, 1, 1)), hash(i + vec3(1, 1, 1)), f.x), f.y),
+    f.z);
+}
+void main() {
+  float along = pow(1.0 - smoothstep(0.0, 1.0, vT), 1.4) * smoothstep(0.0, 0.05, vT); // fonde verso la lontananza e all'apice
+  float edge = pow(clamp(abs(dot(normalize(vN), normalize(vView))), 0.0, 1.0), 0.6); // bordi (silhouette) sfumati
+  float dust = 0.7 + 0.5 * vnoise(vPos * 2.2 + vec3(0.0, uTime * 0.12, uTime * 0.07)) + 0.25 * vnoise(vPos * 7.0 - vec3(uTime * 0.05));
+  float a = uOpacity * along * (0.45 + 0.55 * edge) * dust;
+  gl_FragColor = vec4(vec3(1.0, 0.93, 0.8) * a, a);
+}
+`
+
+// ritorna { mesh, update(angleDeg, length, opacity, time), dispose() }; il mesh va aggiunto alla camera
+export function createBeamCone() {
+  const geo = new THREE.ConeGeometry(1, 1, 64, 1, true) // aperto, apice in +Y
+  geo.translate(0, -0.5, 0) // apice all'origine, base a y = -1
+  geo.rotateX(Math.PI / 2) // base a z = -1 (davanti alla camera)
+  const mat = new THREE.ShaderMaterial({
+    vertexShader: CONE_VERT,
+    fragmentShader: CONE_FRAG,
+    transparent: true,
+    depthWrite: false,
+    depthTest: true,
+    side: THREE.DoubleSide,
+    blending: THREE.AdditiveBlending,
+    fog: false,
+    uniforms: { uOpacity: { value: 0.12 }, uTime: { value: 0 }, uLen: { value: 1 } },
+  })
+  const mesh = new THREE.Mesh(geo, mat)
+  mesh.position.set(0, -0.35, 0.05) // apice appena sotto (e dietro) l'occhio, come una lanterna tenuta in mano
+  mesh.frustumCulled = false
+  mesh.renderOrder = 6
+  return {
+    mesh,
+    update(angleDeg, length, opacity, time) {
+      const L = Math.max(1, length)
+      const r = Math.tan((angleDeg * Math.PI) / 180) * L
+      mesh.scale.set(r, r, L)
+      mat.uniforms.uOpacity.value = opacity
+      mat.uniforms.uTime.value = time
+      mesh.visible = opacity > 0.001
+    },
+    dispose() {
+      geo.dispose()
+      mat.dispose()
+    },
+  }
 }

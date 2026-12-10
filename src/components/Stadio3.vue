@@ -6,7 +6,7 @@ import { loadGlb } from '../aula/loadRoom.js'
 import { disposeObject } from '../aula/scene.js'
 import { buildSantaChiara } from '../aula/santaChiara.js'
 import { suore, suorePlaceholder, tuning, santaChiara, chiusura, popupSuore, popupTuning, fraseTelefono } from '../content/stadio3.js'
-import { beamUniforms, setBeam } from '../aula/pointsReveal.js'
+import { beamUniforms, setBeam, createBeamCone } from '../aula/pointsReveal.js'
 import { wrapAngle } from '../orientation.js'
 import { aulaConfig } from '../aula/config.js'
 
@@ -23,8 +23,10 @@ import { aulaConfig } from '../aula/config.js'
 //     (bagliore caldo; le suore sono mute, resta il contatore delle trovate). Si possono trovare in qualunque momento.
 //   - POPUP: appena una suora e' rivelata compare vicino a lei (posizione proiettata sullo schermo, tenuta dentro i bordi, la
 //     segue mentre e' visibile) un riquadro con nome piccolo e testo che si scrive lettera per lettera (popupSuore in
-//     content/stadio3.js, testi segnaposto). Sfuma dopo `hold` secondi di testo completo o se la suora esce dal fascio; ogni
-//     suora ha il suo popup una volta sola. Santa Chiara non ne ha.
+//     content/stadio3.js, testi segnaposto). Sfuma dopo `hold` secondi di testo completo o se la suora esce dal fascio. Il
+//     popup RICOMPARE ogni volta che la suora rientra nel fascio (dopo `reenterDwell` s) e il testo si riscrive. Il testo e'
+//     legato alla suora: assegnato in ordine di scoperta (alla 5a suora riparte dal 1o). Un testo iniziato si scrive sempre
+//     fino in fondo; col pulsante "Salta" del telefono si completa subito. Santa Chiara non ne ha.
 //   - VOCI: all'inizio suona 'livello3'; quando si raggiunge Santa Chiara suona 'santa-chiara' (sottotitoli col suo nome,
 //     mostrati dal componente Subtitles in DisplayView).
 //   - SANTA CHIARA: sempre in scena, con bagliore tenue (idleLevel). Quando il giocatore entra a speakDistance metri
@@ -64,6 +66,8 @@ let yaw = 0
 let pitch = 0
 let tYaw = 0
 let tPitch = 0
+let yawVel = 0 // velocita' dello smorzamento critico (rad/s)
+let pitchVel = 0
 let recoverT = 0 // > 0: ricentro in corso (s rimasti)
 
 // --- camminata ---
@@ -104,6 +108,9 @@ spot.target.position.set(0, 0, -1)
 if (!FINAL) camera.add(spot, spot.target)
 threeScene.add(camera) // la camera deve stare nella scena perche' la sua luce figlia funzioni
 let lastVigKey = ''
+// cono di luce visibile (polvere nel fascio): figlio della camera, apice appena sotto l'occhio. Solo modelli finali (punti).
+const cone = FINAL ? createBeamCone() : null
+if (cone) camera.add(cone.mesh)
 
 // --- suore ---
 // modelli finali: ogni suora e' un nodo di punti di aula_L3_ghosts.glb (materiale con shader del fascio); segnaposto: sagoma 3D
@@ -287,7 +294,13 @@ const stopPeer = watch(peer, (v) => v && sendState())
 function reveal(n) {
   if (n.revealed) return
   n.revealed = true
-  startPopup(nuns.indexOf(n))
+  const i = nuns.indexOf(n)
+  if (i >= 0) {
+    // il testo resta legato a questa suora: in ordine di scoperta, ciclando se le suore sono piu' dei testi
+    pops[i].idx = popOrder % Math.max(1, popupSuore.length)
+    popOrder++
+    beginPopup(i)
+  }
   n.focus = p.revealSeconds
   found = nuns.filter((x) => x.revealed).length
   readout.found = found
@@ -295,24 +308,61 @@ function reveal(n) {
 }
 
 // --- popup delle suore ---
-// stato per suora: st 0 = mai mostrato, 1 = si scrive, 2 = testo completo, 3 = dissolvenza, 4 = finito (non torna piu')
-const pops = nuns.map(() => ({ st: 0, chars: 0, t: 0, away: 0, op: 0, text: '', last: false }))
-let popOrder = 0 // quante frasi sono gia' state assegnate (in ordine di scoperta)
+// stato per suora: st 0 = nascosto (se ha gia' un testo assegnato riappare quando rientra nel fascio), 1 = si scrive,
+// 2 = testo completo, 3 = dissolvenza
+const pops = nuns.map(() => ({ st: 0, idx: -1, chars: 0, t: 0, away: 0, op: 0, text: '', dwell: 0, needExit: false, leftDuring: false }))
+let popOrder = 0 // quante suore hanno ricevuto un testo (in ordine di scoperta)
 let fraseInviata = false
+const completedTexts = new Set() // indici dei testi (distinti) scritti per intero almeno una volta
 const popView = reactive(nuns.map(() => ({ on: false, titolo: '', typed: '', rest: '' })))
 const popEls = []
-function startPopup(i) {
-  if (i < 0 || pops[i].st !== 0) return
-  const frase = popupSuore[popOrder]
+function beginPopup(i) {
+  const ps = pops[i]
+  const frase = popupSuore[ps.idx]
   if (!frase) return
-  popOrder++
-  pops[i].text = frase.testo
-  pops[i].last = popOrder === popupSuore.length
-  pops[i].st = 1
+  ps.text = frase.testo
+  ps.chars = 0
+  ps.t = 0
+  ps.away = 0
+  ps.op = 0
+  ps.dwell = 0
+  ps.leftDuring = false
+  ps.st = 1
   popView[i].on = true
   popView[i].titolo = frase.titolo || ''
   popView[i].typed = ''
   popView[i].rest = frase.testo
+  updateTyping()
+}
+// il testo di una suora e' stato scritto tutto: la frase del narratore sul telefono parte dopo che TUTTI i testi distinti
+// sono stati completati almeno una volta
+function textCompleted(i) {
+  completedTexts.add(pops[i].idx)
+  if (!fraseInviata && fraseTelefono && !scReached && !closing && completedTexts.size >= popupSuore.length) {
+    fraseInviata = true
+    props.net.send({ t: 'hint', text: fraseTelefono })
+  }
+}
+// "Salta" dal telefono: i testi che si stanno scrivendo si completano subito
+function completePopups() {
+  pops.forEach((ps, i) => {
+    if (ps.st !== 1) return
+    ps.chars = ps.text.length
+    popView[i].typed = ps.text
+    popView[i].rest = ''
+    ps.st = 2
+    ps.t = 0
+    textCompleted(i)
+  })
+  updateTyping()
+}
+let typingNow = false
+function updateTyping() {
+  const on = pops.some((ps) => ps.st === 1)
+  if (on !== typingNow) {
+    typingNow = on
+    props.voice.setExtraSkippable(on)
+  }
 }
 const popV = new THREE.Vector3()
 function popupStep(dt) {
@@ -322,18 +372,27 @@ function popupStep(dt) {
   nuns.forEach((n, i) => {
     const ps = pops[i]
     const el = popEls[i]
-    if (ps.st === 0 || ps.st === 4) return
+    if (ps.idx < 0) return // mai scoperta
+    if (ps.st === 0) {
+      // nascosto: riappare quando la suora (ri)entra nel fascio e ci resta reenterDwell secondi
+      if (ps.needExit) {
+        if (!n.inBeam) ps.needExit = false
+        ps.dwell = 0
+      } else if (n.inBeam) {
+        ps.dwell += dt
+        if (ps.dwell >= T.reenterDwell) beginPopup(i)
+      } else ps.dwell = 0
+      return
+    }
     const text = ps.text
+    if (!n.inBeam) ps.leftDuring = true
     if (ps.st === 1) {
       ps.chars += dt * T.typeSpeed
       if (ps.chars >= text.length) {
         ps.chars = text.length
         ps.st = 2
         ps.t = 0
-        if (ps.last && !fraseInviata && fraseTelefono && !scReached && !closing) {
-          fraseInviata = true
-          props.net.send({ t: 'hint', text: fraseTelefono })
-        }
+        textCompleted(i)
       }
       const k = Math.floor(ps.chars)
       if (popView[i].typed.length !== k) {
@@ -352,8 +411,11 @@ function popupStep(dt) {
     }
     ps.op = ps.st === 3 ? ps.op - dt / Math.max(0.05, T.fade) : Math.min(1, ps.op + dt / 0.3)
     if (ps.op <= 0 && ps.st === 3) {
-      ps.st = 4
+      // fine: se e' ancora nel fascio da quando e' comparso (mai uscita) deve prima uscire e rientrare
+      ps.st = 0
       ps.op = 0
+      ps.dwell = 0
+      ps.needExit = n.inBeam && !ps.leftDuring
       popView[i].on = false
       return
     }
@@ -372,6 +434,7 @@ function popupStep(dt) {
     el.style.transform = `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px) translate(-50%, -100%)`
     el.style.opacity = clamp(ps.op, 0, 1).toFixed(3)
   })
+  updateTyping()
 }
 
 const tmpV = new THREE.Vector3()
@@ -380,6 +443,16 @@ const fwd = new THREE.Vector3()
 
 // --- frame (chiamato da Stadio2 dopo la posa della camera, prima del rendering) ---
 const easeIO = (x) => -(Math.cos(Math.PI * clamp(x, 0, 1)) - 1) / 2
+
+// smorzamento critico (molla smorzata senza oscillazioni, come SmoothDamp): ritorna [nuovo valore, nuova velocita']
+function smoothDamp(cur, target, vel, smoothTime, dt) {
+  const w = 2 / smoothTime
+  const x = w * dt
+  const e = 1 / (1 + x + 0.48 * x * x + 0.235 * x * x * x)
+  const change = cur - target
+  const tmp = (vel + w * change) * dt
+  return [target + (change + tmp) * e, (vel - w * tmp) * e]
+}
 
 // camminata: input (stick + tastiera debug), smorzamento, limiti, ondeggiamento del passo
 function walkStep(dt, yawView) {
@@ -427,16 +500,22 @@ function frame(dt, time) {
   dt = Math.min(dt, 0.1)
   tNow = time ?? tNow + dt
 
-  // orientamento: smorzamento, yaw per la via piu' breve. Dopo un ricentro parte lento e poi accelera (~recenterSeconds)
-  let damp = p.damp
+  // orientamento: smorzamento critico (senza rimbalzi) con yaw per la via piu' breve. Dopo un ricentro parte lento e poi
+  // accelera fino al tempo normale (~recenterSeconds)
+  let st = Math.max(0.01, p.lookSmooth)
   if (recoverT > 0) {
     recoverT = Math.max(0, recoverT - dt)
     const u = 1 - recoverT / Math.max(0.05, p.recenterSeconds)
-    damp = 3.5 + (p.damp - 3.5) * easeIO(u)
+    st = 0.3 + (st - 0.3) * easeIO(u)
   }
-  const kk = 1 - Math.exp(-damp * dt)
-  yaw += wrapAngle(tYaw - yaw) * kk
-  pitch += (tPitch - pitch) * kk
+  {
+    const r = smoothDamp(yaw, yaw + wrapAngle(tYaw - yaw), yawVel, st, dt)
+    yaw = wrapAngle(r[0])
+    yawVel = r[1]
+    const q = smoothDamp(pitch, tPitch, pitchVel, st, dt)
+    pitch = q[0]
+    pitchVel = q[1]
+  }
 
   walkStep(dt, baseYaw + yaw)
 
@@ -461,6 +540,8 @@ function frame(dt, time) {
       m.uniforms.uSize.value = pt.size
     }
   }
+
+  if (cone) cone.update(p.beamAngleDeg, p.beam.maxDist, p.coneOpacity, tNow)
 
   // torcia (parametri live dal pannello)
   const fl = p.flashlight
@@ -564,6 +645,8 @@ if (debug)
   window.__s3 = {
     nuns,
     sc,
+    pops,
+    popView,
     teleport(x, z) {
       px = clamp(x, walkBox.minX, walkBox.maxX)
       pz = clamp(z, walkBox.minZ, walkBox.maxZ)
@@ -571,6 +654,7 @@ if (debug)
     look(y, pt) {
       yaw = tYaw = y
       pitch = tPitch = pt
+      yawVel = pitchVel = 0
     },
     p,
     pt,
@@ -595,9 +679,13 @@ function onLook(m) {
   const pt = Number(m.pitch)
   if (!Number.isFinite(y) || !Number.isFinite(pt)) return
   const lim = rad(p.pitchLimitDeg)
-  // yaw: porto vicino al valore corrente (via piu' breve), cosi' il passaggio da +pi a -pi non fa il giro lungo
-  tYaw = tYaw + wrapAngle(y * p.gyroSensitivity - tYaw)
-  tPitch = clamp(pt * p.gyroSensitivity, -lim, lim)
+  // yaw: porto vicino al valore corrente (via piu' breve), cosi' il passaggio da +pi a -pi non fa il giro lungo.
+  // Zona morta: variazioni minuscole (tremolio del sensore) non muovono la vista.
+  const dy = wrapAngle(y * p.gyroSensitivity - tYaw)
+  const np = clamp(pt * p.gyroSensitivity, -lim, lim)
+  if (Math.abs(dy) < p.lookDeadzone && Math.abs(np - tPitch) < p.lookDeadzone) return
+  tYaw += dy
+  tPitch = np
 }
 
 // il telefono ha preso la sua posizione attuale come "avanti": la vista torna dolcemente verso il palco (yaw 0, pitch 0)
@@ -605,6 +693,7 @@ function onLook(m) {
 function onRecenter() {
   tYaw = yaw + wrapAngle(0 - yaw)
   tPitch = 0
+  yawVel = pitchVel = 0
   recoverT = p.recenterSeconds
 }
 
@@ -665,10 +754,13 @@ watch(
     folder.addBinding(sp, 'speakDistance', { label: 'Distanza parlata S. Chiara (m)', min: 1, max: 12, step: 0.5 })
     folder.addBinding(p, 'gyroSensitivity', { label: 'Sensibilità', min: 0.2, max: 3, step: 0.05 })
     folder.addBinding(p, 'beamAngleDeg', { label: 'Angolo fascio (°)', min: 5, max: 40, step: 0.5 })
+    folder.addBinding(p, 'lookSmooth', { label: 'Fluidità sguardo (s)', min: 0.02, max: 0.5, step: 0.01 })
+    folder.addBinding(p, 'lookDeadzone', { label: 'Zona morta sguardo (rad)', min: 0, max: 0.02, step: 0.0005 })
     if (FINAL) {
       const lf = folder.addFolder({ title: 'Lanterna a punti' })
       lf.addBinding(pt, 'base', { label: 'Livello al buio (aula)', min: 0, max: 0.5, step: 0.005 })
-      lf.addBinding(p.beam, 'gain', { label: 'Forza fascio', min: 0, max: 6, step: 0.05 })
+      lf.addBinding(p.beam, 'gain', { label: 'Forza fascio (guadagno)', min: 0, max: 6, step: 0.05 })
+      lf.addBinding(p, 'coneOpacity', { label: 'Opacità cono di luce', min: 0, max: 0.6, step: 0.005 })
       lf.addBinding(p.beam, 'softness', { label: 'Bordo sfumato', min: 0, max: 0.95, step: 0.01 })
       lf.addBinding(p.beam, 'maxDist', { label: 'Portata (m)', min: 3, max: 30, step: 0.5 })
       lf.addBinding(pt, 'size', { label: 'Dimensione punti (m)', min: 0.005, max: 0.06, step: 0.001 })
@@ -708,6 +800,7 @@ onMounted(() => {
 const offLook = props.net.on('look', onLook)
 const offRecenter = props.net.on('recenter', onRecenter)
 const offMove = props.net.on('move', onMove)
+const offSalta = props.net.on('salta', completePopups)
 
 onBeforeUnmount(() => {
   unmounted = true
@@ -717,6 +810,12 @@ onBeforeUnmount(() => {
   offLook()
   offRecenter()
   offMove()
+  offSalta()
+  props.voice.setExtraSkippable(false)
+  if (cone) {
+    camera.remove(cone.mesh)
+    cone.dispose()
+  }
   window.removeEventListener('mousedown', onMouseDown)
   window.removeEventListener('mousemove', onMouseMove)
   window.removeEventListener('mouseup', onMouseUp)

@@ -44,6 +44,9 @@ const veil = ref(null)
 const blackEl = ref(null)
 const vignetteEl = ref(null)
 const riseEl = ref(null)
+const capEl = ref(null) // fase B: didascalia "Gira la ruota sempre piu' veloce" con barra sottile
+const capBar = ref(null)
+const captionOn = ref(false)
 const seenShown = ref(0) // scomparti visti (contatore e pallini sul display)
 const counterOn = ref(false)
 const paneHost = ref(null)
@@ -182,7 +185,10 @@ function enterPhaseB() {
   phase = 'B'
   rev = null
   snapping = false
+  captionOn.value = true
+  lastSpeed = 0
   sendState()
+  props.net.send({ t: 'speed', value: 0 }) // la barra della velocita' sul telefono riparte da zero
 }
 
 // Salta la scoperta degli scomparti e va dritto alla fase B (veloce). Dal telefono: {t:'skip'} (solo dopo la 1a storia
@@ -558,6 +564,18 @@ function riseStep(dt, now) {
   }
 }
 
+// didascalia della fase B: barra = avanzamento della notte (la luminosita' segue la velocita'); sfuma quando arriva la notte
+function captionStep() {
+  const el = capEl.value
+  if (!el) return
+  const fade = mode === 'play' ? 1 - smooth((night - 0.6) / 0.4) : 0
+  el.style.opacity = fade.toFixed(3)
+  if (capBar.value) {
+    capBar.value.style.transform = `scaleX(${night.toFixed(3)})`
+    capBar.value.style.opacity = (0.55 + 0.45 * clamp(Math.abs(omega) / Math.max(0.1, p.speedThreshold), 0, 1)).toFixed(2)
+  }
+}
+
 function frame(now) {
   raf = requestAnimationFrame(frame)
   const dt = Math.min(0.05, (now - last) / 1000)
@@ -579,6 +597,7 @@ function frame(now) {
     theta += omega * dt
   }
   endingStep(dt)
+  captionStep()
   scene?.update(dt, now / 1000, 1, props.stopAt ?? 0.5)
   fogStep(dt, now)
   riseStep(dt, now)
@@ -822,6 +841,11 @@ onBeforeUnmount(() => {
       </span>
     </div>
 
+    <div v-if="captionOn && stage3 === false" ref="capEl" class="caption" aria-live="polite">
+      <span>Gira la ruota sempre più veloce</span>
+      <div class="capbar" aria-hidden="true"><i ref="capBar"></i></div>
+    </div>
+
     <div ref="riseEl" class="layer rise"></div>
     <div ref="blackEl" class="layer black"></div>
 
@@ -892,6 +916,42 @@ onBeforeUnmount(() => {
 }
 .dots i.on {
   background: #f4efe6;
+}
+.caption {
+  position: absolute;
+  left: 50%;
+  bottom: clamp(36px, 9vh, 90px);
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  width: min(70vw, 560px);
+  color: #f4efe6;
+  text-align: center;
+  text-shadow: 0 1px 10px rgba(0, 0, 0, 0.75);
+  pointer-events: none;
+  opacity: 0;
+}
+.caption span {
+  font-family: var(--font-serif);
+  font-size: clamp(20px, 2.6vw, 36px);
+  letter-spacing: 0.02em;
+}
+.capbar {
+  width: 100%;
+  height: 4px;
+  overflow: hidden;
+  background: rgba(244, 239, 230, 0.22);
+  border-radius: 2px;
+}
+.capbar i {
+  display: block;
+  height: 100%;
+  background: #f4efe6;
+  border-radius: 2px;
+  transform: scaleX(0);
+  transform-origin: left;
 }
 .black {
   background: #000;

@@ -46,9 +46,10 @@ watch(peer, (v) => v && (everPaired.value = true), { immediate: true })
 
 // parametri modificabili dal pannello debug
 const params = {
-  threshold: 0.45,
+  threshold: 0.3, // soglia del livello del microfono (0..1): sopra, il soffio conta
+  floor: 0.6, // spinta minima (0..1) appena si supera la soglia: anche un soffio debole fa avanzare bene
   force: 1.0,
-  totalSeconds: 20, // secondi di soffio pieno per completare lo stadio
+  totalSeconds: 10, // secondi di soffio pieno per completare lo stadio
   returnSpeed: 0.4, // velocita' con cui la nebbia si richiude
   stopAt: aulaConfig.stopFraction, // punto di arresto della camera sul percorso
   count: 320,
@@ -185,14 +186,14 @@ function frame(now) {
   // se il telefono non invia piu' dati il livello torna a zero
   const mic = now - lastMicAt < 600 && peer.value ? micLevel : 0
   const level = held ? 1 : mic
-  // calibrazione del soffio: appena superi la soglia conta gia' meta',
+  // calibrazione del soffio: appena superi la soglia conta gia' almeno params.floor (0,6),
   // poi sale fino al massimo poco sopra la soglia
   const range = Math.max(0.05, (1 - params.threshold) * 0.4)
   const over = mic - params.threshold
   // il soffio conta in modalita' 'blow' (dall'inizio del Livello 01). A p = 1 la nebbia resta aperta finche' non finisce
   // l'ultimo tratto di narrazione.
   const blowing = mode.value === 'blow' && !ended
-  const s = ended ? 0 : blowing && progress >= 1 ? 0.9 : !blowing ? 0 : held ? 1 : over > 0 ? Math.min(1, 0.5 + (0.5 * over) / range) : 0
+  const s = ended ? 0 : blowing && progress >= 1 ? 0.9 : !blowing ? 0 : held ? 1 : over > 0 ? Math.min(1, params.floor + ((1 - params.floor) * over) / range) : 0
 
   // avanzamento cumulativo: non scende mai
   if (blowing && s > 0 && progress < 1) {
@@ -235,6 +236,7 @@ async function setupPane() {
   if (unmounted) return
   pane = new Pane({ container: paneHost.value, title: 'Debug' })
   pane.addBinding(params, 'threshold', { label: 'Soglia', min: 0.05, max: 0.98, step: 0.01 })
+  pane.addBinding(params, 'floor', { label: 'Spinta minima', min: 0.1, max: 1, step: 0.05 })
   pane.addBinding(params, 'force', { label: 'Forza', min: 0.2, max: 3, step: 0.05 })
   pane.addBinding(params, 'totalSeconds', { label: 'Durata soffio (s)', min: 3, max: 120, step: 1 })
   pane.addBinding(params, 'returnSpeed', { label: 'Vel. richiusura', min: 0.05, max: 2, step: 0.05 })
