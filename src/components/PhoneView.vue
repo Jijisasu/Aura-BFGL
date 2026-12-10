@@ -12,8 +12,10 @@ const { status, peer } = net
 const started = ref(false)
 const starting = ref(false)
 const error = ref('')
-const hint = ref('Soffia nel microfono')
-const phase = ref('intro')
+const hint = ref('Soffia per andare avanti')
+const phase = ref('stadio1') // stadio1 | fine-stadio1
+const progress = ref(0) // avanzamento 0..1 inviato dal display
+let fake = false // debug: senza microfono
 const fakeLevel = ref(0)
 const shownLevel = ref(0)
 
@@ -54,7 +56,7 @@ async function onStart() {
   error.value = ''
   try {
     mic = await startMic()
-    if (phase.value === 'benvenuto' || phase.value === 'aula') return stopAll()
+    if (phase.value === 'fine-stadio1') return stopAll()
     started.value = true
     startSending()
   } catch (e) {
@@ -66,6 +68,7 @@ async function onStart() {
 
 // Debug: senza microfono, invia il livello dello slider
 function startFake() {
+  fake = true
   started.value = true
   startSending()
 }
@@ -78,12 +81,17 @@ net.on('vibrate', (m) => {
     navigator.vibrate?.(m.pattern ?? 100)
   } catch {}
 })
+net.on('progress', (m) => {
+  const v = Number(m.value)
+  if (Number.isFinite(v)) progress.value = Math.min(1, Math.max(0, v))
+})
 net.on('phase', (m) => {
   phase.value = m.phase
-  if (m.phase === 'benvenuto' || m.phase === 'aula') stopAll()
-  else if (m.phase === 'intro' && started.value && !mic && !debug) {
-    // il display e' ripartito: serve un nuovo tocco per riattivare il microfono
-    started.value = false
+  if (m.phase === 'fine-stadio1') stopAll()
+  else if (m.phase === 'stadio1' && started.value && !timer) {
+    // lo stadio e' ripartito: il microfono vero chiede un nuovo tocco, quello finto riparte da solo
+    if (fake) startSending()
+    else started.value = false
   }
 })
 
@@ -99,7 +107,9 @@ onBeforeUnmount(() => {
       <span class="dot"></span>{{ conn.text }}
     </div>
 
-    <template v-if="phase === 'benvenuto' || phase === 'aula'">
+    <div v-if="phase === 'stadio1'" class="progress" aria-hidden="true"><i :style="{ width: progress * 100 + '%' }"></i></div>
+
+    <template v-if="phase === 'fine-stadio1'">
       <p class="big">{{ hint }}</p>
     </template>
 
@@ -184,6 +194,20 @@ onBeforeUnmount(() => {
   max-width: 320px;
   font-size: 15px;
   color: #a0402e;
+}
+.progress {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 4px;
+  background: rgba(61, 71, 82, 0.12);
+}
+.progress i {
+  display: block;
+  height: 100%;
+  background: #4a7a5c;
+  transition: width 0.25s linear;
 }
 .meter {
   width: min(70vw, 280px);

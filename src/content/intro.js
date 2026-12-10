@@ -1,5 +1,7 @@
-// Testi dell'introduzione nell'Aula Magna: massimo 5 paragrafi, mostrati uno alla volta.
-// Modifica qui i testi (sono segnaposto) e i tempi.
+// Testi dello stadio 1: un titolo + 5 paragrafi (segnaposto), mostrati uno alla volta
+// mentre si soffia. Modifica qui testi e tempi.
+
+export const title = 'Benvenuto'
 
 export const paragraphs = [
   'Lorem ipsum dolor sit amet, consectetur adipiscing elit. Sed do eiusmod tempor incididunt ut labore et dolore magna aliqua.',
@@ -11,8 +13,7 @@ export const paragraphs = [
 
 // Tempi in secondi
 export const timing = {
-  fade: 1.2, // dissolvenza in entrata e in uscita di ogni paragrafo
-  hold: 5, // tempo in cui il paragrafo resta fermo a schermo
-  gap: 0.3, // pausa tra un paragrafo e il successivo
-  leadIn: 0.8, // attesa prima del primo paragrafo (la camera parte subito)
+  fadeOut: 0.8, // il testo corrente sfuma via
+  fadeIn: 1, // il testo successivo compare
+  endHold: 4, // a fine stadio l'ultimo paragrafo resta ancora un po', poi sfuma
 }

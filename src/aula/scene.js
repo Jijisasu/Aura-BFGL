@@ -19,8 +19,8 @@ function disposeObject(root) {
 
 // Scena Three.js dell'Aula Magna. Il ciclo di rendering e' guidato dal chiamante: update(...) a ogni frame.
 //  - ready: Promise risolta quando la stanza (modello o segnaposto) e' pronta
-//  - update(dt, time, u, stop): u = avanzamento 0..1 della camera lungo il percorso (con ease-in-out),
-//    stop = frazione del percorso a cui fermarsi
+//  - update(dt, time, u, stop): u = avanzamento 0..1 (ease-in-out), stop = frazione del percorso a cui
+//    fermarsi. La camera reale insegue il bersaglio con uno smorzamento: scivola, non salta mai.
 export function createAulaScene(container, { reduceMotion = false } = {}) {
   const cfg = aulaConfig
   const renderer = new THREE.WebGLRenderer({ antialias: true })
@@ -37,6 +37,7 @@ export function createAulaScene(container, { reduceMotion = false } = {}) {
   const camera = new THREE.PerspectiveCamera(cfg.fov, 1, 0.1, 200)
 
   let path = null
+  let f = 0 // posizione attuale sul percorso (0..1), inseguita con smorzamento
   let kind = null
   let disposed = false
   const pos = new THREE.Vector3()
@@ -72,7 +73,8 @@ export function createAulaScene(container, { reduceMotion = false } = {}) {
 
   function update(dt, time, u, stop) {
     if (disposed || !path) return
-    const f = easeInOutSine(Math.min(1, Math.max(0, u))) * Math.min(1, Math.max(0, stop))
+    const target = easeInOutSine(Math.min(1, Math.max(0, u))) * Math.min(1, Math.max(0, stop))
+    f += (target - f) * (1 - Math.exp(-2.2 * Math.min(dt, 0.1)))
     const { start, end, lookStart, lookEnd } = path
     pos.set(lerp(start.x, end.x, f), lerp(start.y, end.y, f), lerp(start.z, end.z, f))
     look.set(lerp(lookStart.x, lookEnd.x, f), lerp(lookStart.y, lookEnd.y, f), lerp(lookStart.z, lookEnd.z, f))

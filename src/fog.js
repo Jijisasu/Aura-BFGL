@@ -20,8 +20,6 @@ function makeFogTexture() {
   return tex
 }
 
-export const DISSOLVE_TIME = 1.5 // secondi per dissolvere la nebbia
-
 // La nebbia vive su un piano davanti alla camera fissa (centrato in 0,0).
 export function createFog() {
   const group = new THREE.Group()
@@ -52,7 +50,6 @@ export function createFog() {
   }
 
   let clear = 0 // 0 = nebbia piena, 1 = dissolta
-  let dissolveT = -1 // <0: non in dissolvenza; altrimenti secondi trascorsi
   const tmp = new THREE.Vector3()
 
   // Distribuisce la nebbia su tutta l'area visibile (w x h in unita' di scena)
@@ -62,30 +59,21 @@ export function createFog() {
       const size = big * (0.28 + q.unit * 0.3)
       q.sprite.scale.set(size, size, 1)
       q.rest.set(q.rnd.x * w * 0.62, q.rnd.y * h * 0.62, q.rnd.z * 1.5)
-      if (dissolveT < 0) q.sprite.position.copy(q.rest)
+      q.sprite.position.copy(q.rest)
     }
   }
 
-  function dissolve() {
-    if (dissolveT < 0) dissolveT = 0
-  }
-
-  // s: intensita' del soffio 0..1
-  function update(dt, time, s, p) {
-    const dissolving = dissolveT >= 0
-    if (dissolving) {
-      dissolveT += dt
-      s = 1 // durante la dissolvenza la nebbia viene spinta via con forza
-    }
+  // s: intensita' del soffio 0..1; closing: la nebbia si richiude con decisione (fine stadio)
+  function update(dt, time, s, p, closing = false) {
+    const back = closing ? Math.max(p.returnSpeed, 1.2) : p.returnSpeed
     const target = Math.min(1, s)
     if (target > clear) clear += (target - clear) * (1 - Math.exp(-6 * dt))
-    else clear += (target - clear) * (1 - Math.exp(-p.returnSpeed * 0.8 * dt))
+    else clear += (target - clear) * (1 - Math.exp(-back * 0.8 * dt))
 
     const count = Math.min(MAX_FOG, Math.round(p.count))
     const damp = Math.exp(-1.1 * dt)
-    const pull = 1 - Math.exp(-p.returnSpeed * dt)
-    let opacity = p.opacity * (1 - 0.94 * clear)
-    if (dissolving) opacity *= Math.max(0, 1 - dissolveT / DISSOLVE_TIME)
+    const pull = 1 - Math.exp(-back * dt)
+    const opacity = p.opacity * (1 - 0.94 * clear)
 
     for (let i = 0; i < MAX_FOG; i++) {
       const q = parts[i]
@@ -114,7 +102,7 @@ export function createFog() {
       q.vel.multiplyScalar(damp)
       sp.position.addScaledVector(q.vel, dt)
 
-      if (s < 0.05 && !dissolving) {
+      if (s < 0.05) {
         sp.position.x += (rx - sp.position.x) * pull
         sp.position.y += (ry - sp.position.y) * pull
         sp.position.z += (rz - sp.position.z) * pull
@@ -122,14 +110,12 @@ export function createFog() {
       sp.material.rotation += q.spin * dt
       sp.material.opacity = opacity
     }
-    return dissolving && dissolveT >= DISSOLVE_TIME // true a dissolvenza finita
   }
 
   return {
     group,
     layout,
     update,
-    dissolve,
     get clear() {
       return clear
     },
