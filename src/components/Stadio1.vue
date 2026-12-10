@@ -49,7 +49,8 @@ const params = {
   threshold: 0.3, // soglia del livello del microfono (0..1): sopra, il soffio conta
   floor: 0.6, // spinta minima (0..1) appena si supera la soglia: anche un soffio debole fa avanzare bene
   force: 1.0,
-  totalSeconds: 10, // secondi di soffio pieno per completare lo stadio
+  totalSeconds: 5, // secondi di soffio pieno per svelare l'ingresso: poi non serve piu' soffiare
+  revealAt: 0.12, // progresso (camera) raggiunto con il soffio; il resto avanza da solo con la narrazione
   returnSpeed: 0.4, // velocita' con cui la nebbia si richiude
   stopAt: aulaConfig.stopFraction, // punto di arresto della camera sul percorso
   count: 320,
@@ -58,6 +59,10 @@ const params = {
 const readout = { level: 0, progress: 0 }
 
 let progress = 0
+let blowP = 0 // soffio cumulato 0..1 (5 s): a 1 l'ingresso e' svelato e si passa in automatico
+let auto = false // ingresso svelato: narrazione e camera vanno avanti da sole
+let autoT = 0
+let autoDur = 1
 let ended = false
 let endTimer = 0
 let held = false // soffio simulato col pulsante di debug
@@ -107,7 +112,7 @@ function sendState() {
     props.net.send({ t: 'hint', text: 'Non serve più soffiare. Guarda lo schermo' })
   } else {
     props.net.send({ t: 'phase', phase: m === 'intro' ? 'intro' : 'stadio1' })
-    props.net.send({ t: 'hint', text: m === 'blow' ? 'Soffia nel microfono' : 'Ascolta…' })
+    props.net.send({ t: 'hint', text: m === 'blow' && !auto ? 'Soffia nel microfono' : m === 'blow' ? 'Non serve più soffiare. Ascolta…' : 'Ascolta…' })
   }
   sendProgress(true)
 }
@@ -134,7 +139,7 @@ function runLevel1() {
 
 // Un tratto per volta: parte se nessun tratto suona e la soglia del successivo e' raggiunta. Una volta partito arriva in fondo.
 async function narrationStep() {
-  if (mode.value !== 'blow' || ended || segPlaying || segIdx >= segs.length || progress < segs[segIdx].thr) return
+  if (mode.value !== 'blow' || ended || segPlaying || segIdx >= segs.length || (!auto && progress < segs[segIdx].thr)) return
   const tok = runToken
   const sg = segs[segIdx]
   segPlaying = true
@@ -158,6 +163,8 @@ function skipToStage2() {
   props.voice.stop()
   if (!ended) {
     progress = 1
+    blowP = 1
+    auto = true
     finish(true)
   }
   skipping = true
@@ -167,6 +174,9 @@ function restart() {
   runToken++
   props.voice.stop()
   progress = 0
+  blowP = 0
+  auto = false
+  autoT = 0
   ended = false
   endTimer = 0
   veilK = 0.5
@@ -193,12 +203,25 @@ function frame(now) {
   // il soffio conta in modalita' 'blow' (dall'inizio del Livello 01). A p = 1 la nebbia resta aperta finche' non finisce
   // l'ultimo tratto di narrazione.
   const blowing = mode.value === 'blow' && !ended
-  const s = ended ? 0 : blowing && progress >= 1 ? 0.9 : !blowing ? 0 : held ? 1 : over > 0 ? Math.min(1, params.floor + ((1 - params.floor) * over) / range) : 0
+  const s = ended ? 0 : blowing && auto ? 0.9 : !blowing ? 0 : held ? 1 : over > 0 ? Math.min(1, params.floor + ((1 - params.floor) * over) / range) : 0
 
   // avanzamento cumulativo: non scende mai
-  if (blowing && s > 0 && progress < 1) {
-    progress = Math.min(1, progress + (s * dt) / Math.max(1, params.totalSeconds))
+  if (blowing && !auto && s > 0) {
+    blowP = Math.min(1, blowP + (s * dt) / Math.max(1, params.totalSeconds))
+    progress = Math.max(progress, blowP * params.revealAt)
     if (!blown.value) blown.value = true
+    if (blowP >= 1) {
+      // ingresso svelato: da qui la camera avanza da sola per la durata del parlato che resta
+      auto = true
+      autoT = 0
+      autoDur = Math.max(3, segs.slice(segIdx).reduce((a, x) => a + x.dur + 0.5, 0))
+      sendState()
+      props.net.send({ t: 'vibrate', pattern: [40] })
+    }
+  }
+  if (blowing && auto && progress < 1) {
+    autoT += dt
+    progress = Math.min(1, Math.max(progress, params.revealAt + ((1 - params.revealAt) * autoT) / autoDur))
   }
   if (ended) endTimer += dt
   if (blowing) {
@@ -238,7 +261,8 @@ async function setupPane() {
   pane.addBinding(params, 'threshold', { label: 'Soglia', min: 0.05, max: 0.98, step: 0.01 })
   pane.addBinding(params, 'floor', { label: 'Spinta minima', min: 0.1, max: 1, step: 0.05 })
   pane.addBinding(params, 'force', { label: 'Forza', min: 0.2, max: 3, step: 0.05 })
-  pane.addBinding(params, 'totalSeconds', { label: 'Durata soffio (s)', min: 3, max: 120, step: 1 })
+  pane.addBinding(params, 'totalSeconds', { label: 'Durata soffio (s)', min: 1, max: 120, step: 1 })
+  pane.addBinding(params, 'revealAt', { label: 'Camera col soffio', min: 0, max: 1, step: 0.01 })
   pane.addBinding(params, 'returnSpeed', { label: 'Vel. richiusura', min: 0.05, max: 2, step: 0.05 })
   pane.addBinding(params, 'stopAt', { label: 'Punto di arresto', min: 0, max: 1, step: 0.01 })
   // percorso della camera nel modello finale (aula_L1): partenza e arrivo lungo la navata (z), altezza dell'occhio
@@ -256,7 +280,7 @@ async function setupPane() {
     held = true
     if (mode.value === 'entry') runIntro()
   })
-  pane.addButton({ title: 'Salta alla fine' }).on('click', () => (progress = 1))
+  pane.addButton({ title: 'Salta alla fine' }).on('click', () => { blowP = 1; progress = Math.max(progress, params.revealAt); auto = true; autoT = 0; autoDur = 1 })
   props.voice.addToPane(pane)
   pane.addButton({ title: 'Ricomincia stadio' }).on('click', restart)
   const f2 = pane.addFolder({ title: 'Stadio 2' })
