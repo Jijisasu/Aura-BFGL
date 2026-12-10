@@ -14,7 +14,13 @@ export function normalizeCode(s) {
   return String(s || '').toUpperCase().replace(/[^A-Z0-9]/g, '')
 }
 
-// status: 'connecting' | 'open' | 'closed'; peer: l'altro ruolo e' connesso?
+// Battito: ogni lato invia {t:'ping'} ogni PING_MS. L'altro lato conta come connesso solo se il server lo
+// dice E se ne abbiamo sentito un messaggio negli ultimi PEER_TIMEOUT_MS. Cosi' un telefono "fantasma"
+// (pagina chiusa male, telefono bloccato) non nasconde il QR.
+const PING_MS = 2000
+const PEER_TIMEOUT_MS = 6000
+
+// status: 'connecting' | 'open' | 'closed'; peer: l'altro ruolo e' connesso (e vivo)?
 export function connect(code, role) {
   const status = ref('connecting')
   const peer = ref(false)
@@ -23,6 +29,16 @@ export function connect(code, role) {
   let attempt = 0
   let timer = 0
   let stopped = false
+  let serverPeer = false // cosa dice il server
+  let lastPeerAt = -Infinity // ultimo messaggio ricevuto dall'altro lato
+
+  function updatePeer() {
+    peer.value = serverPeer && performance.now() - lastPeerAt < PEER_TIMEOUT_MS
+  }
+  const beat = setInterval(() => {
+    if (ws && ws.readyState === WebSocket.OPEN) ws.send('{"t":"ping"}')
+    updatePeer()
+  }, PING_MS)
 
   function emit(type, msg) {
     handlers.get(type)?.forEach((cb) => cb(msg))
@@ -38,6 +54,7 @@ export function connect(code, role) {
     ws.onopen = () => {
       attempt = 0
       status.value = 'open'
+      ws.send('{"t":"ping"}') // fatti sentire subito
     }
     ws.onmessage = (ev) => {
       let msg
@@ -47,12 +64,21 @@ export function connect(code, role) {
         return
       }
       if (!msg || typeof msg.t !== 'string') return
-      if (msg.t === 'peer') peer.value = !!msg.connected
+      if (msg.t === 'peer') {
+        serverPeer = !!msg.connected
+        if (!serverPeer) lastPeerAt = -Infinity
+      } else {
+        lastPeerAt = performance.now() // qualunque messaggio dall'altro lato dimostra che e' vivo
+      }
+      updatePeer()
+      if (msg.t === 'ping') return
       emit(msg.t, msg)
     }
     ws.onclose = (ev) => {
       if (mine !== ws) return
       status.value = 'closed'
+      serverPeer = false
+      lastPeerAt = -Infinity
       peer.value = false
       emit('peer', { t: 'peer', connected: false, local: true })
       if (stopped) return
@@ -78,6 +104,7 @@ export function connect(code, role) {
     close() {
       stopped = true
       clearTimeout(timer)
+      clearInterval(beat)
       ws?.close()
     },
   }

@@ -122,7 +122,13 @@ every(50, () => {
 function connect() {
   log('connessione a', url)
   ws = new WebSocket(url)
-  ws.onopen = () => log('connesso')
+  ws.onopen = () => {
+    log('connesso')
+    // battito come il telefono vero: senza, lo schermo considera il telefono sparito dopo 6 s
+    const sock = ws
+    sock.send('{"t":"ping"}')
+    const beat = setInterval(() => (sock.readyState === WebSocket.OPEN ? sock.send('{"t":"ping"}') : clearInterval(beat)), 2000)
+  }
   ws.onerror = () => log('errore di connessione')
   ws.onclose = (ev) => {
     log('chiuso', ev.code)
