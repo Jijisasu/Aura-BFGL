@@ -112,6 +112,13 @@ export function createAulaScene(container, { reduceMotion = false, variant = 1, 
     installRoom(room, v, false)
   }
 
+  // ganci per frame (stadio 3): chiamati dopo la posa della camera e prima del rendering; possono cambiarne l'orientamento
+  const frameHooks = new Set()
+  function onFrame(fn) {
+    frameHooks.add(fn)
+    return () => frameHooks.delete(fn)
+  }
+
   function update(dt, time, u, stop) {
     if (disposed || !path) return
     const target = easeInOutSine(Math.min(1, Math.max(0, u))) * Math.min(1, Math.max(0, stop))
@@ -125,6 +132,7 @@ export function createAulaScene(container, { reduceMotion = false, variant = 1, 
     }
     camera.position.copy(pos)
     camera.lookAt(look)
+    for (const fn of frameHooks) fn(dt, time)
     renderer.render(scene, camera)
   }
 
@@ -142,6 +150,7 @@ export function createAulaScene(container, { reduceMotion = false, variant = 1, 
     ready,
     prepareRoom,
     swapRoom,
+    onFrame,
     renderer,
     update,
     dispose,

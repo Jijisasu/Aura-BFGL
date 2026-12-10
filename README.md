@@ -26,7 +26,31 @@ Quando lo stadio 1 finisce e la nebbia e' fitta da circa 2 secondi (`handoffDela
 3. **Fisica**: velocita' angolare con attrito esponenziale (`friction`). Ogni swipe del telefono aggiunge velocita' proporzionale a quella dello swipe (`swipeGain`). In fase A il cilindro segue il dito mentre trascina (`dragGain`, attrito alto) e a bassa velocita' un richiamo magnetico lo porta sullo scomparto piu' vicino. In fase B il dito **aggiunge** velocita': ogni `drag` ricava una velocita' angolare istantanea (rad / tempo dall'ultimo drag, tetto `dragMaxRate`) e la velocita' del cilindro la insegue (`dragFollow`) senza mai essere frenata da un dito piu' lento nella stessa direzione; niente attrito extra.
 4. **Fase A "scopri"**: uno scomparto e' "visto" se e' di fronte alla camera (+-20 gradi) e il cilindro e' lento, di fila per 1 s. A cilindro fermo la sua **didascalia** compare sotto (stesso stile dei paragrafi dello stadio 1) e sfuma quando si rigira. Il telefono mostra "Swipa per girare il cilindro" e 3 pallini che si accendono. Visti tutti e 3 (e dopo `phaseBDelay`, 2 s) si passa alla fase B.
 5. **Fase B "piu' veloce"**: niente richiamo, niente didascalie. La **notte** (0..1) sale finche' la velocita' supera `speedThreshold` (4 rad/s; `nightRise` 0,25/s, circa 4-6 s di swipe veloce continuo) e scende piano altrimenti (`nightFall`). Non c'e' un velo nero: scendono le luci (intensita' verso `nightLights`, 6%), ambiente e luci virano al blu, sfondo e nebbia 3D al blu notte, l'esposizione cala, con una vignettatura leggera. Rallentando le luci tornano in proporzione. Il telefono mostra "Più veloce!" e una barra della velocita'.
-6. **Fine: la terza stanza**: a notte 1 resta circa 1 s di buio quasi totale (`holdSeconds`, l'ultima parte sfuma a nero pieno); in quel momento si carica la **terza stanza** (`/models/aula3.glb`, altrimenti l'aula segnaposto senza cilindro), si eliminano la seconda aula e il cilindro (risorse liberate) e dal nero la nuova stanza appare in 2,5 s (`revealSeconds`). E' di notte: luce di luna fredda e debole dal lato delle finestre (`tuning.moon`), ambiente quasi spento, sfondo blu notte. La camera resta ferma (solo il lieve dondolio). Dopo non succede altro. Il telefono riceve `phase: stadio3`, il testo "Guarda lo schermo" e una vibrazione; l'area di swipe sparisce e il QR non ricompare piu'.
+6. **Fine: la terza stanza**: a notte 1 resta circa 1 s di buio quasi totale (`holdSeconds`, l'ultima parte sfuma a nero pieno); in quel momento si carica la **terza stanza** (`/models/aula3.glb`, altrimenti l'aula segnaposto senza cilindro), si eliminano la seconda aula e il cilindro (risorse liberate) e dal nero la nuova stanza appare in 2,5 s (`revealSeconds`). E' di notte: luce di luna fredda e debole dal lato delle finestre (`tuning.moon`), ambiente quasi spento, sfondo blu notte. La camera resta ferma (solo il lieve dondolio). Il telefono riceve una vibrazione, l'area di swipe sparisce e il QR non ricompare piu'. Da qui parte lo stadio 3.
+
+## Stadio 3: le suore
+
+Continua **nella stessa scena** della terza stanza (nessun ricaricamento): `Stadio2.vue` monta `Stadio3.vue` appena la stanza di notte e' pronta (il cilindro e' gia' stato eliminato, quindi non c'e' alcun cilindro). Stadio3 non ha un suo ciclo di rendering: si aggancia al frame con `scene.onFrame()`.
+
+1. **Sguardo**: la camera sta ferma sulla posa della variante 3, cambia solo l'orientamento. Il telefono invia `look` (yaw e pitch relativi alla vista iniziale); il display li segue con smorzamento (`damp`). Pitch limitato a +-60 gradi, yaw illimitato.
+2. **Torcia**: una `SpotLight` calda attaccata alla camera (angolo = `beamAngleDeg`, penombra morbida, caduta con la distanza), piu' una vignettatura al centro dello schermo. La luce di luna resta bassissima.
+3. **Le 3 suore** (`src/content/stadio3.js`, `suore`): una tra i sedili a sinistra (serve girarsi di ~95 gradi), una vicino alla parete di destra (~55), una sul palco in fondo. Segnaposto: sagoma scura con tunica, spalle, velo svasato e mani (`src/aula/suora.js`).
+4. **Rivelazione**: a ogni frame si calcola l'angolo tra la direzione della camera e la suora. Dentro il fascio il contatore sale, fuori scende (`focusDecay`). A `revealSeconds` (1,5 s) la suora e' rivelata: bagliore caldo che sfuma in 0,6 s (poi resta un bagliore basso) e **didascalia accanto a lei**, proiettata sullo schermo a ogni frame (tenuta dentro i bordi, nascosta se e' dietro la camera), con effetto macchina da scrivere (`typeSpeed`). Dopo la scrittura resta `captionHold` secondi, poi sfuma se il fascio si e' spostato. Una didascalia alla volta (le altre vanno in coda).
+5. **Fine**: trovate tutte e 3 il display invia `phase: fine-stadio3`, il testo "Le hai trovate tutte" e una vibrazione. La scena resta interattiva.
+
+Sul telefono: testo "Illumina le suore", 3 pallini (`found`) e il pulsante **Tocca per usare il movimento**. Al tocco (su iOS si chiede il permesso dentro il gesto, `DeviceOrientationEvent.requestPermission`) si ascolta `deviceorientation`; il pulsante **Ricentra** prende la direzione attuale come nuovo "avanti". Se non arrivano eventi entro 1,5 s, o il permesso e' negato, si passa al **trascinamento** sullo schermo (0,005 rad/px; trascinare a destra = guardare a destra).
+
+### Giroscopio: note
+
+- Serve **HTTPS** (o `localhost`): senza, i browser non danno i dati dei sensori. Su iOS serve anche il permesso (un tocco).
+- `src/orientation.js` converte alpha/beta/gamma in quaternione (stessa matematica di `DeviceOrientationControls` di three.js, con l'angolo dello schermo) e ne ricava yaw/pitch dal vettore "avanti": niente problemi di scambio degli assi con il telefono in verticale.
+- Il riferimento e' preso al primo evento e a ogni **Ricentra**, quindi la bussola assoluta non conta. Su alcuni Android l'imbardata puo' derivare lentamente: si corregge con Ricentra.
+- Convenzione degli angoli nei messaggi: radianti, `yaw` positivo = verso sinistra (antiorario dall'alto, come three.js), `pitch` positivo = in su.
+
+### File dello stadio 3
+
+- `src/content/stadio3.js`: `suore` (id, `position` dei piedi in coordinate dell'aula segnaposto, `caption`, `name`, `model` opzionale) e `tuning` (tempo di rivelazione, angolo del fascio, velocita' di scrittura, pausa didascalia, sensibilita', torcia, bagliore).
+- `public/models/suora.glb` (opzionale): sostituisce la sagoma segnaposto di tutte le suore (stessa validazione del .glb dell'aula; se manca o non e' valido resta il segnaposto). Convenzioni: piedi nell'origine, rivolta verso +Z, alta circa 1,7 m; scala/posizione in `tuning.model.transform`. Per usare un modello diverso per una suora: `model: '/models/altra.glb'` nella sua voce. Il bagliore agisce sull'emissivo dei materiali (cloni, quindi il modello originale non cambia).
 
 Sul telefono (`PhoneView.vue`), in fase `stadio2` c'e' un'area grande per lo swipe (pointer events, `touch-action: none`): durante il movimento invia `drag` (max ~30/s) e al rilascio `swipe`. Se il telefono si riconnette, il display rinvia fase, testo e numero di scomparti visti.
 
@@ -63,6 +87,9 @@ JSON `{ "t": "tipo", ... }`. Il server inoltra al ruolo opposto qualunque messag
 | `drag` | telefono -> display | `{dx}` pixel trascinati dall'ultimo invio (+ = destra), max ~30/s: il cilindro segue il dito |
 | `swipe` | telefono -> display | `{v}` velocita' orizzontale in px/ms al rilascio (segno = direzione): aggiunge velocita' angolare |
 | `seen` | display -> telefono | `{count}` 0..3 scomparti visti (pallini sul telefono) |
+| `look` | telefono -> display | stadio 3: `{yaw, pitch}` radianti relativi alla vista iniziale (yaw + = sinistra, pitch + = su), ~30/s solo se cambia |
+| `found` | display -> telefono | stadio 3: `{count}` 0..3 suore trovate (pallini) |
+| `phase` (stadio 3) | display -> telefono | `stadio3` (si cercano le suore), `fine-stadio3` (trovate tutte) |
 | `speed` | display -> telefono | `{value}` 0..1 velocita' del cilindro rispetto alla soglia (fase B), ~10/s |
 
 ## Aula Magna
@@ -86,14 +113,16 @@ Per provare il microfono vero da telefono serve HTTPS (es. dopo il deploy, o un 
 
 ## Telefono finto da terminale
 
-`scripts/telefono-finto.mjs` simula il telefono senza telefono vero (Node 24, WebSocket globale): `node scripts/telefono-finto.mjs localhost:8787 CODICE` (oppure `wss://mio-worker.workers.dev CODICE`). Stadio 1: soffia (`mic` 0,8, 20/s). Stadio 2 fase A: uno swipe lento ogni 4 s finche' i 3 scomparti sono visti. Fase B: dito frenetico (colpi di 250 ms con `drag` dx=35 a 30/s, rilascio `swipe` v 2,5, pausa 80 ms). Stampa i messaggi con il tempo, esce con 0 alla fase `stadio3`, con 1 dopo 180 s.
+`scripts/telefono-finto.mjs` simula il telefono senza telefono vero (Node 24, WebSocket globale): `node scripts/telefono-finto.mjs localhost:8787 CODICE` (oppure `wss://mio-worker.workers.dev CODICE`). Stadio 1: soffia (`mic` 0,8, 20/s). Stadio 2 fase A: uno swipe lento ogni 4 s finche' i 3 scomparti sono visti. Fase B: dito frenetico (colpi di 250 ms con `drag` dx=35 a 30/s, rilascio `swipe` v 2,5, pausa 80 ms). Stadio 3: spazza lo sguardo (`look`, yaw da -pi a +pi e ritorno a 0,25 rad/s, pitch -0,1, 30/s: il fascio resta ~1,9 s su ogni suora). Stampa i messaggi con il tempo, esce con 0 alla fase `fine-stadio3`, con 1 dopo 240 s.
 
 ## Parametro `?debug`
 
 - Display: pannello Tweakpane con soglia, forza, **durata totale del soffio (s)**, velocita' di richiusura della nebbia, **punto di arresto** della camera, densita'/opacita' nebbia, lettura di **progresso** e livello in ingresso, e i pulsanti **Tieni premuto per soffiare** (soffio simulato a piena forza finche' e' premuto), **Salta alla fine**, **Ricomincia stadio** (progresso a 0, nebbia chiusa, fase `stadio1`) e la cartella **Telefono finto**.
 - `?debug&scena=aula`: salta l'abbinamento (niente QR): si parte subito e si soffia col pulsante di debug.
 - Display, cartella **Stadio 2** (nel pannello dello stadio 1): pulsante **Vai al secondo stadio** (salta alla transizione con la nebbia fitta). `?debug&stadio=2` parte direttamente dallo stadio 2.
-- Display nello stadio 2: cartella **Stadio 2** con attrito, guadagno swipe, soglia velocita', velocita' di scurimento/schiarimento, **salita/discesa notte**, letture di velocita'/**Notte**/visti e i pulsanti **Salta alla fase B** e **Salta alla notte** (porta la notte a 1 e fa il cambio di stanza). `?debug&stadio=3` parte direttamente dalla terza stanza, di notte. Le frecce **sinistra/destra** simulano gli swipe (ogni pressione aggiunge velocita', tenendole premute si ripete).
+- Display nello stadio 2: cartella **Stadio 2** con attrito, guadagno swipe, soglia velocita', velocita' di scurimento/schiarimento, **salita/discesa notte**, letture di velocita'/**Notte**/visti e i pulsanti **Salta alla fase B** e **Salta alla notte** (porta la notte a 1 e fa il cambio di stanza). `?debug&stadio=3` parte direttamente dalla terza stanza, di notte, con lo stadio 3 attivo (fase telefono `stadio3`). Le frecce **sinistra/destra** simulano gli swipe (ogni pressione aggiunge velocita', tenendole premute si ripete).
+- Display nello stadio 3: cartella **Stadio 3** con sensibilita', angolo del fascio, intensita' della torcia, tempo di rivelazione, lettura **Trovate** e pulsante **Rivela tutte**. Il mouse (tasto premuto e trascinamento) gira lo sguardo.
+- Telefono nello stadio 3: pulsante **Usa trascinamento** (sguardo col dito/mouse anche se c'e' il giroscopio).
 - Telefono: slider "livello finto" e pulsante "Avvia senza microfono"; nello stadio 2 i pulsanti **◀ swipe / swipe ▶** per provare col mouse.
 
 ## Aggiungere un nuovo sensore
@@ -106,8 +135,9 @@ Per provare il microfono vero da telefono serve HTTPS (es. dopo il deploy, o un 
 ## Struttura
 
 - `src/App.vue`: routing (`/`, `/c`, `/c/CODICE`).
-- `src/components/DisplayView.vue`: stanza, connessione e macchina a stati degli stadi (1 -> 2).
+- `src/components/DisplayView.vue`: stanza, connessione e macchina a stati degli stadi (1 -> 2; lo stadio 3 e' dentro `Stadio2.vue`, che lo monta).
 - `src/components/Stadio2.vue`: stadio 2 sul display (seconda aula, nebbia che si dirada, cilindro, fisica, fasi A/B, didascalie, notte e terza stanza). `PairCard.vue`: QR e codice.
+- `src/components/Stadio3.vue`: stadio 3 (suore, torcia, sguardo, rivelazione, didascalie). `src/aula/suora.js`: suora segnaposto. `src/orientation.js`: giroscopio -> yaw/pitch. `src/content/stadio3.js`: suore e parametri.
 - `src/aula/drum.js`: cilindro segnaposto. `src/content/stadio2.js`: didascalie e parametri dello stadio 2.
 - `src/components/Stadio1.vue`: tutto lo stadio 1 sul display (aula, nebbia, progresso, testi, QR, pannello debug, messaggi al telefono).
 - `src/components/PhoneView.vue`, `PhoneCode.vue`: controller e inserimento codice.

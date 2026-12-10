@@ -2,6 +2,7 @@
 import { ref, computed, onBeforeUnmount } from 'vue'
 import { connect } from '../net.js'
 import { startMic } from '../mic.js'
+import { orientationToLook, wrapAngle } from '../orientation.js'
 
 const props = defineProps({ code: String })
 
@@ -13,11 +14,13 @@ const started = ref(false)
 const starting = ref(false)
 const error = ref('')
 const hint = ref('Soffia per andare avanti')
-// stadio1 | fine-stadio1 | stadio2-attesa | stadio2 | stadio3
+// stadio1 | fine-stadio1 | stadio2-attesa | stadio2 | stadio3 | fine-stadio3
 const phase = ref('stadio1')
 const seen = ref(0) // stadio 2: scomparti visti 0..3
 const speed = ref(0) // stadio 2, fase B: velocita' 0..1
-const waiting = computed(() => ['fine-stadio1', 'stadio2-attesa', 'stadio3'].includes(phase.value))
+const waiting = computed(() => ['fine-stadio1', 'stadio2-attesa'].includes(phase.value))
+const inStage3 = computed(() => phase.value === 'stadio3' || phase.value === 'fine-stadio3')
+const found = ref(0) // stadio 3: suore trovate 0..3
 const inStage2 = computed(() => phase.value.includes('stadio2'))
 const progress = ref(0) // avanzamento 0..1 inviato dal display
 let fake = false // debug: senza microfono
@@ -94,6 +97,10 @@ net.on('seen', (m) => {
   const v = Number(m.count)
   if (Number.isFinite(v)) seen.value = Math.min(3, Math.max(0, Math.round(v)))
 })
+net.on('found', (m) => {
+  const v = Number(m.count)
+  if (Number.isFinite(v)) found.value = Math.min(3, Math.max(0, Math.round(v)))
+})
 net.on('speed', (m) => {
   const v = Number(m.value)
   if (Number.isFinite(v)) speed.value = Math.min(1, Math.max(0, v))
@@ -161,17 +168,151 @@ function onUp(e) {
   samples = []
 }
 
+// --- Stadio 3: sguardo ---
+// Giroscopio: alpha/beta/gamma -> yaw/pitch (src/orientation.js), RELATIVI a un riferimento preso all'avvio o con
+// "Ricentra". Si invia {t:'look', yaw, pitch} (radianti, yaw positivo = a sinistra) a ~30/s, solo se cambia.
+// Senza eventi entro 1,5 s (o permesso negato) si passa al trascinamento sullo schermo (0,005 rad/px).
+const LOOK_MS = 33
+const LOOK_EPS = 0.002
+const DRAG_SENS = 0.005
+const lookMode = ref('start') // start | gyro | drag
+const lookStarting = ref(false)
+const lookNote = ref('')
+let gyroOn = false
+let refYaw = 0
+let refPitch = 0
+let curYaw = 0 // ultima lettura assoluta
+let curPitch = 0
+let haveReading = false
+let needRef = true
+let dragYaw = 0 // modalita' trascinamento: angoli accumulati
+let dragPitch = 0
+let lastSent = { yaw: NaN, pitch: NaN }
+let lastLookAt = 0
+let gyroTimer = 0
+
+function sendLook(yaw, pitch, force = false) {
+  const now = performance.now()
+  if (!force && now - lastLookAt < LOOK_MS) return
+  if (!force && Math.abs(wrapAngle(yaw - lastSent.yaw)) < LOOK_EPS && Math.abs(pitch - lastSent.pitch) < LOOK_EPS) return
+  lastLookAt = now
+  lastSent = { yaw, pitch }
+  net.send({ t: 'look', yaw: Math.round(yaw * 1e4) / 1e4, pitch: Math.round(pitch * 1e4) / 1e4 })
+}
+
+function onDeviceOrientation(e) {
+  if (e.alpha == null || e.beta == null || e.gamma == null) return
+  const angle = screen.orientation?.angle ?? window.orientation ?? 0
+  const { yaw, pitch } = orientationToLook(e.alpha, e.beta, e.gamma, angle)
+  curYaw = yaw
+  curPitch = pitch
+  haveReading = true
+  if (lookMode.value !== 'gyro') lookMode.value = 'gyro'
+  if (needRef) {
+    refYaw = yaw
+    refPitch = pitch
+    needRef = false
+  }
+  sendLook(wrapAngle(yaw - refYaw), pitch - refPitch)
+}
+
+function stopGyro() {
+  if (gyroOn) window.removeEventListener('deviceorientation', onDeviceOrientation)
+  gyroOn = false
+  clearTimeout(gyroTimer)
+}
+
+function useDragMode(note = '') {
+  stopGyro()
+  lookMode.value = 'drag'
+  lookNote.value = note
+  dragYaw = 0
+  dragPitch = 0
+  sendLook(0, 0, true)
+}
+
+// Gesto dell'utente: su iOS il permesso va chiesto qui dentro (prima di qualunque altro await)
+async function onStartLook() {
+  if (lookStarting.value) return
+  lookStarting.value = true
+  lookNote.value = ''
+  try {
+    const DOE = window.DeviceOrientationEvent
+    if (!DOE) return useDragMode('Giroscopio non disponibile: trascina per guardare.')
+    if (typeof DOE.requestPermission === 'function') {
+      let res = 'denied'
+      try {
+        res = await DOE.requestPermission()
+      } catch {}
+      if (res !== 'granted') return useDragMode('Permesso negato: trascina per guardare.')
+    }
+    haveReading = false
+    needRef = true
+    window.addEventListener('deviceorientation', onDeviceOrientation)
+    gyroOn = true
+    // se non arriva nessun evento valido entro 1,5 s: trascinamento
+    gyroTimer = setTimeout(() => {
+      if (!haveReading) useDragMode('Nessun movimento rilevato: trascina per guardare.')
+    }, 1500)
+    lookMode.value = 'gyro'
+  } finally {
+    lookStarting.value = false
+  }
+}
+
+function recenter() {
+  if (lookMode.value === 'gyro') {
+    if (haveReading) {
+      refYaw = curYaw
+      refPitch = curPitch
+    } else needRef = true
+  } else {
+    dragYaw = 0
+    dragPitch = 0
+  }
+  sendLook(0, 0, true)
+}
+
+// trascinamento: a destra = guardare a destra (yaw negativo), in alto = guardare in alto
+const lookTouching = ref(false)
+let lookPtr = null
+let lookX = 0
+let lookY = 0
+function onLookDown(e) {
+  if (lookPtr !== null) return
+  lookPtr = e.pointerId
+  lookTouching.value = true
+  e.currentTarget.setPointerCapture?.(e.pointerId)
+  lookX = e.clientX
+  lookY = e.clientY
+}
+function onLookMove(e) {
+  if (e.pointerId !== lookPtr) return
+  dragYaw -= (e.clientX - lookX) * DRAG_SENS
+  dragPitch = Math.max(-1.2, Math.min(1.2, dragPitch - (e.clientY - lookY) * DRAG_SENS))
+  lookX = e.clientX
+  lookY = e.clientY
+  sendLook(wrapAngle(dragYaw), dragPitch)
+}
+function onLookUp(e) {
+  if (e.pointerId !== lookPtr) return
+  lookPtr = null
+  lookTouching.value = false
+  sendLook(wrapAngle(dragYaw), dragPitch, true)
+}
+
 // Debug: swipe con i pulsanti (per provare con il mouse)
 const testSwipe = (v) => net.send({ t: 'swipe', v })
 
 onBeforeUnmount(() => {
+  stopGyro()
   stopAll()
   net.close()
 })
 </script>
 
 <template>
-  <main class="phone" :class="{ s2: inStage2 && !waiting }">
+  <main class="phone" :class="{ s2: (inStage2 && !waiting) || inStage3 }">
     <div class="status" :class="{ ok: conn.ok }">
       <span class="dot"></span>{{ conn.text }}
     </div>
@@ -180,6 +321,32 @@ onBeforeUnmount(() => {
 
     <template v-if="waiting">
       <p class="big">{{ hint }}</p>
+    </template>
+
+    <template v-else-if="inStage3">
+      <p class="big">{{ hint }}</p>
+      <div class="dots" aria-label="Suore trovate">
+        <i v-for="n in 3" :key="n" :class="{ on: found >= n }"></i>
+      </div>
+      <button v-if="lookMode === 'start'" class="start" type="button" :disabled="lookStarting" @click="onStartLook">
+        Tocca per usare il movimento
+      </button>
+      <div
+        v-else-if="lookMode === 'drag'"
+        class="pad"
+        :class="{ touching: lookTouching }"
+        @pointerdown.prevent="onLookDown"
+        @pointermove.prevent="onLookMove"
+        @pointerup.prevent="onLookUp"
+        @pointercancel.prevent="onLookUp"
+        @contextmenu.prevent
+      >
+        <span class="arrows small" aria-hidden="true">Trascina per guardare</span>
+      </div>
+      <p v-else class="note">Muovi il telefono per guardare intorno.</p>
+      <p v-if="lookNote" class="note">{{ lookNote }}</p>
+      <button v-if="lookMode !== 'start'" class="fake" type="button" @click="recenter">Ricentra</button>
+      <button v-if="debug && lookMode !== 'drag'" class="fake" type="button" @click="useDragMode('')">Usa trascinamento</button>
     </template>
 
     <template v-else-if="inStage2">
@@ -375,6 +542,9 @@ onBeforeUnmount(() => {
   border-radius: 999px;
   border: 1px solid rgba(61, 71, 82, 0.35);
   background: rgba(255, 255, 255, 0.7);
+}
+.arrows.small {
+  font-size: 20px;
 }
 .fake {
   font-size: 14px;

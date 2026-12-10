@@ -1,7 +1,8 @@
 <script setup>
-import { onMounted, onBeforeUnmount, ref, watch } from 'vue'
+import { onMounted, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import * as THREE from 'three'
 import PairCard from './PairCard.vue'
+import Stadio3 from './Stadio3.vue'
 import { createAulaScene } from '../aula/scene.js'
 import { loadGlb } from '../aula/loadRoom.js'
 import { createDrum, STEP } from '../aula/drum.js'
@@ -49,6 +50,9 @@ let phase = 'A' // 'A' | 'B'
 let active = false // transizione finita: si puo' girare
 // 'play' = si gira; 'hold' = notte piena, buio prima del cambio; 'night3' = terza stanza (fine)
 let mode = props.direct3 ? 'night3' : 'play'
+const stage3 = ref(false) // terza stanza pronta: monta Stadio3 (le suore) nella stessa scena
+const sceneRef = shallowRef(null)
+const paneRef = shallowRef(null)
 const finita = ref(!!props.direct3) // dalla notte in poi il QR non deve piu' ricomparire
 let night = 0
 let holdT = 0
@@ -92,8 +96,7 @@ const clamp = (x, a, b) => Math.min(b, Math.max(a, x))
 function sendState() {
   const net = props.net
   if (mode === 'night3') {
-    net.send({ t: 'phase', phase: 'stadio3' })
-    net.send({ t: 'hint', text: 'Guarda lo schermo' })
+    return // dalla terza stanza in poi fase, testo e conteggio li invia Stadio3
   } else if (!active) {
     net.send({ t: 'phase', phase: 'stadio2-attesa' })
     net.send({ t: 'hint', text: 'Guarda lo schermo' })
@@ -246,6 +249,7 @@ async function swapToNight() {
   setupMoonRoom()
   mode = 'night3'
   finita.value = true
+  stage3.value = true
   if (capEl.value) capEl.value.style.opacity = '0'
   revealT = 0
   sendState()
@@ -417,7 +421,7 @@ async function buildNight3() {
   if (unmounted) return
   setupMoonRoom()
   revealT = 0
-  sendState()
+  stage3.value = true
 }
 
 async function build() {
@@ -466,6 +470,7 @@ async function setupPane() {
   const { Pane } = await import('tweakpane')
   if (unmounted) return
   pane = new Pane({ container: paneHost.value, title: 'Debug' })
+  paneRef.value = pane
   const f = pane.addFolder({ title: 'Stadio 2' })
   f.addBinding(p, 'friction', { label: 'Attrito', min: 0.1, max: 4, step: 0.05 })
   f.addBinding(p, 'swipeGain', { label: 'Guadagno swipe', min: 0.5, max: 10, step: 0.1 })
@@ -498,6 +503,7 @@ async function setupPane() {
 
 onMounted(() => {
   scene = createAulaScene(aulaEl.value, { reduceMotion: reduce, variant: props.direct3 ? 3 : 2, stopFraction: props.stopAt })
+  sceneRef.value = scene
   offs = [props.net.on('swipe', onSwipe), props.net.on('drag', onDrag)]
   if (debug) window.addEventListener('keydown', onKey)
   if (props.direct3) {
@@ -544,6 +550,7 @@ onBeforeUnmount(() => {
     </div>
 
     <div ref="vignetteEl" class="layer vignette"></div>
+    <Stadio3 v-if="stage3 && sceneRef" :net="net" :scene="sceneRef" :pane="paneRef" />
     <div ref="blackEl" class="layer black"></div>
 
     <PairCard v-if="!peer && !skipPairing && !finita" :code="code" :ever-paired="everPaired" />

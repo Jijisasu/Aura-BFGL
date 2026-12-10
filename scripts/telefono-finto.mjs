@@ -3,7 +3,9 @@
 // <host>: es. localhost:8787 (ws), ws://localhost:8787, wss://mio-worker.workers.dev (o solo il nome host: wss).
 // Stadio 1: soffia (mic 0.8, 20/s). Stadio 2 fase A: swipe lenti singoli (v 1.2 ogni 4 s) finche' i 3 scomparti sono visti.
 // Fase B: dito frenetico: colpi di ~250 ms con drag dx=+35 a 30/s, rilascio swipe v 2.5, pausa 80 ms, e da capo.
-// Esce con 0 quando arriva la fase 'stadio3', con 1 dopo 180 s.
+// Stadio 3: spazza lo sguardo (look) con yaw da -pi a +pi e ritorno a 0,25 rad/s, pitch fisso -0,1, 30 messaggi/s:
+// il fascio (14 gradi) resta su ogni suora per ~1,9 s (> 1,5 s di rivelazione).
+// Esce con 0 quando arriva la fase 'fine-stadio3' (tutte le suore trovate), con 1 dopo 240 s.
 // Serve Node 24 (WebSocket globale).
 
 const [hostArg, codeArg] = process.argv.slice(2)
@@ -22,6 +24,7 @@ const log = (...a) => console.log(`[${((Date.now() - t0) / 1000).toFixed(1).padS
 
 let phase = 'stadio1'
 let seen = 0
+let found = 0
 let hint = ''
 let ws = null
 let lastSpeedLog = 0
@@ -38,7 +41,7 @@ function done(code, msg) {
   } catch {}
   process.exit(code)
 }
-setTimeout(() => done(1, 'TIMEOUT: 180 s senza arrivare alla fase stadio3'), 180_000)
+setTimeout(() => done(1, `TIMEOUT: 240 s senza arrivare alla fase fine-stadio3 (trovate: ${found}/3)`), 240_000)
 
 // --- Stadio 1: soffio ---
 every(50, () => {
@@ -80,6 +83,23 @@ every(33, () => {
   }
 })
 
+// --- Stadio 3: spazzata dello sguardo ---
+// yaw: onda triangolare tra -pi e +pi (positivo = a sinistra); 0,25 rad/s; pitch -0,1 rad (le suore stanno un po' piu' in basso)
+const SWEEP_RATE = 0.25
+let sweepStart = 0
+every(33, () => {
+  if (phase !== 'stadio3' && phase !== 'fine-stadio3') return
+  const now = Date.now()
+  if (!sweepStart) {
+    sweepStart = now
+    log('-> inizio spazzata dello sguardo (stadio 3)')
+  }
+  const period = (2 * (2 * Math.PI)) / SWEEP_RATE
+  const ph = (((now - sweepStart) / 1000) % period) / period // 0..1
+  const tri = ph < 0.5 ? ph * 2 : 2 - ph * 2 // 0..1..0
+  send({ t: 'look', yaw: -Math.PI + tri * 2 * Math.PI, pitch: -0.1 })
+})
+
 function connect() {
   log('connessione a', url)
   ws = new WebSocket(url)
@@ -108,8 +128,9 @@ function connect() {
     log('<-', JSON.stringify(m))
     if (m.t === 'phase') {
       phase = m.phase
-      if (phase === 'stadio3') done(0, 'OK: raggiunta la fase stadio3')
+      if (phase === 'fine-stadio3') done(0, 'OK: raggiunta la fase fine-stadio3')
     } else if (m.t === 'seen') seen = Number(m.count) || 0
+    else if (m.t === 'found') found = Number(m.count) || 0
     else if (m.t === 'hint') hint = String(m.text || '')
   }
 }
