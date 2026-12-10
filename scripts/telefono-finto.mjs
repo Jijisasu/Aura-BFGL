@@ -2,7 +2,9 @@
 //   node scripts/telefono-finto.mjs <host> <CODICE>
 // <host>: es. localhost:8787 (ws), ws://localhost:8787, wss://mio-worker.workers.dev (o solo il nome host: wss).
 // All'ingresso (phase 'ingresso') invia {t:'inizia'} come il tasto INIZIA del telefono vero (ripetuto ogni secondo finche' lo
-// schermo non passa a 'stadio1'). Stadio 1: soffia (mic 0.8, 20/s). Stadio 2 fase A: swipe lenti singoli (v +-1.2 ogni 4 s, a coppie: avanti, avanti, indietro, indietro) finche' i 3 scomparti sono visti.
+// schermo non passa a 'stadio1'). Stadio 1: soffia (mic 0.8, 20/s) per tutto lo stadio (la narrazione a tratti segue il soffio).
+// Stadio 2 fase A: UNO swipe per oggetto (v +1.2): poi aspetta che la rivoluzione del tamburo finisca (messaggio 'seen') e che la
+// clip della suora sia finita (audio-ended finto) prima del successivo, finche' i 3 oggetti sono visti.
 // Fase B: dito frenetico: colpi di ~250 ms con drag dx=+35 a 30/s, rilascio swipe v 2.5, pausa 80 ms, e da capo.
 // Stadio 3: prima spazza lo sguardo (look) con yaw da -pi a +pi e ritorno a 0,25 rad/s, pitch fisso -0,1, 30 messaggi/s
 // (il fascio di ~13 gradi resta su ogni suora per ~1,9 s > 1,5 s di rivelazione) per al massimo ~25 s o finche' ne ha
@@ -10,8 +12,8 @@
 // Santa Chiara finche' non arriva la fase 'santa-chiara' (ne stampa il tempo). Allora rilascia il joystick
 // ({t:'move', x:0, y:0}) e aspetta la fase 'fine' (chiusura: Santa Chiara finisce di parlare, ~4 s, risalita luminosa ~7 s):
 // ricevuta quella esce con 0. Esce con 1 dopo 420 s (le voci allungano parecchio l'esperienza).
-// Voci: non riproduce audio. A {t:'play', id} risponde subito {t:'audio-started', id, late:0} e, dopo la durata della clip
-// (src/content/voci.js), {t:'audio-ended', id}; {t:'stop'} annulla. Soffia solo quando il suggerimento dice di soffiare
+// Voci: non riproduce audio. A {t:'play', id[, from, to, n]} risponde subito {t:'audio-started', id, late:0[, n]} e, dopo la
+// durata della clip (o del tratto to - from), {t:'audio-ended', id[, n]} (src/content/voci.js); {t:'stop'} annulla. Soffia solo quando il suggerimento dice di soffiare
 // (il display comunque ignora il soffio finche' e' disabilitato).
 // Serve Node 24 (WebSocket globale).
 
@@ -65,23 +67,33 @@ every(50, () => {
 
 // --- Voci: finta riproduzione ---
 let playTimer = null
-function onPlay(id) {
+let audioPlaying = false
+function onPlay(m) {
+  const id = m.id
   const clip = vociById[id]
   clearTimeout(playTimer)
+  audioPlaying = false
   if (!clip) return
-  send({ t: 'audio-started', id, late: 0 })
-  playTimer = setTimeout(() => send({ t: 'audio-ended', id }), clip.duration * 1000)
+  const hasSeg = Number.isFinite(m.from) && Number.isFinite(m.to)
+  const dur = hasSeg ? Math.max(0, m.to - m.from) : clip.duration
+  const extra = m.n === undefined ? {} : { n: m.n }
+  audioPlaying = true
+  send({ t: 'audio-started', id, late: 0, ...extra })
+  playTimer = setTimeout(() => {
+    audioPlaying = false
+    send({ t: 'audio-ended', id, ...extra })
+  }, dur * 1000)
 }
 
-// --- Stadio 2, fase A: swipe lenti ogni 4 s finche' seen == 3 ---
-// La ruota finale ha 3 soste in fila (non piu' un giro continuo): gli swipe vanno avanti e indietro (+ + - -) cosi' le visita tutte.
-const SWIPE_PATTERN = [1, 1, -1, -1]
-let swipeN = 0
-every(4000, () => {
-  if (phase === 'stadio2' && seen < 3) {
-    const dir = SWIPE_PATTERN[swipeN++ % SWIPE_PATTERN.length]
-    send({ t: 'swipe', v: 1.2 * dir })
-    log('-> swipe lento v=' + 1.2 * dir + ' (visti: ' + seen + ')')
+// --- Stadio 2, fase A: uno swipe per oggetto ---
+// Ogni swipe fa fare al tamburo una rivoluzione completa e porta un nuovo oggetto (ferro, gomitolo, spezie); a fine rivoluzione
+// il display invia 'seen' e parte la clip della suora. Il prossimo swipe solo quando seen == swipe fatti e l'audio e' finito.
+let swipesSent = 0
+every(500, () => {
+  if (phase === 'stadio2' && seen < 3 && swipesSent === seen && !audioPlaying) {
+    swipesSent++
+    send({ t: 'swipe', v: 1.2 })
+    log('-> swipe ' + swipesSent + '/3 (v=1.2)')
   }
 })
 
@@ -95,7 +107,7 @@ every(33, () => {
   if (phase !== 'stadio2' || seen < 3) return
   const now = Date.now()
   if (!seenAllAt) seenAllAt = now
-  const inB = hint.startsWith('Più veloce') || now - seenAllAt > 5000
+  const inB = hint.startsWith('Più veloce')
   if (!inB) return
   if (now < gapUntil) return
   if (!strokeStart) {
@@ -186,7 +198,7 @@ function connect() {
       } else if (phase === 'fine') {
         done(0, `OK: fase fine ricevuta dopo ${((Date.now() - t0) / 1000).toFixed(1)} s`)
       }
-    } else if (m.t === 'play') onPlay(m.id)
+    } else if (m.t === 'play') onPlay(m)
     else if (m.t === 'stop') clearTimeout(playTimer)
     else if (m.t === 'seen') seen = Number(m.count) || 0
     else if (m.t === 'found') found = Number(m.count) || 0

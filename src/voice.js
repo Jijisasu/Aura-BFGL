@@ -1,27 +1,43 @@
 // Voci e sottotitoli sul DISPLAY. Il telefono riproduce l'audio; il display lo comanda e disegna i sottotitoli con un
 // proprio orologio. Messaggi:
-//   display -> telefono: {t:'play', id} (parte subito)  e  {t:'stop'}
-//   telefono -> display: {t:'audio-started', id, late} (late = secondi di ritardo, p.es. file ancora in decodifica)
-//                        {t:'audio-ended', id} (fine naturale)
-// L'orologio dei sottotitoli parte quando il display invia 'play' e si corregge con `late`. Una clip si considera
-// finita a fine clip + 0,3 s anche se il telefono non risponde: il display non resta mai bloccato.
-// In ?debug il pannello puo' far suonare le clip anche sul display (HTMLAudioElement).
+//   display -> telefono: {t:'play', id} (parte subito, tutta la clip)  e  {t:'stop'}
+//                        {t:'play', id, from, to, n} = SOLO un tratto della clip, da `from` a `to` secondi (stadio 1: una riga
+//                        per volta, guidata dal soffio); `n` e' un numero progressivo che il telefono rimanda indietro
+//   telefono -> display: {t:'audio-started', id, late[, n]} (late = secondi di ritardo, p.es. file ancora in decodifica)
+//                        {t:'audio-ended', id[, n]} (fine naturale)
+// L'orologio dei sottotitoli parte quando il display invia 'play' e si corregge con `late`. Una clip (o un tratto) si
+// considera finita alla sua fine + 0,3 s anche se il telefono non risponde: il display non resta mai bloccato.
+// In ?debug il pannello puo' far suonare le clip anche sul display (HTMLAudioElement, anche per i tratti).
 import { reactive } from 'vue'
 import { vociById, subtitleOffset, subtitleHold } from './content/voci.js'
 
 const END_GRACE = 0.3 // s oltre la durata prima di dare la clip per finita
 const TICK_MS = 50
+const SEG_LEAD = 0.15 // s di respiro prima dell'inizio della riga (ma mai dentro la riga precedente)
+const SEG_TAIL = 0.25 // s dopo la fine della riga
+
+// Tratto audio della riga i di una clip: dalla fine della riga precedente (o un po' prima dell'inizio di questa) fino alla
+// fine di questa + una piccola coda, cosi' le pause tra le righe restano naturali.
+export function segmentSpan(clip, i) {
+  const l = clip.lines[i]
+  const prev = i > 0 ? clip.lines[i - 1].t1 : 0
+  const from = Math.max(0, Math.min(l.t0, Math.max(prev, l.t0 - SEG_LEAD)))
+  const to = Math.min(clip.duration, l.t1 + SEG_TAIL)
+  return { from, to }
+}
 
 export function createVoice(net, { debug = false } = {}) {
   // `params`: valori modificabili dal pannello debug (oggetto semplice, non reattivo)
   const params = { localAudio: debug, offset: subtitleOffset }
   // `state`: cio' che mostra il componente Subtitles
   const state = reactive({ id: null, line: null })
-  let cur = null // { id, clip, t0, late, resolve, el, lineIdx }
+  let cur = null // { id, clip, t0, late, resolve, el, lineIdx, from, to, n, seg, elTimer }
   let timer = 0
   let key = 0
+  let seq = 0 // numero progressivo dei tratti (play con from/to)
 
-  const clock = () => (performance.now() - cur.t0) / 1000 - cur.late
+  // posizione nella clip (s): per un tratto parte da `from`
+  const clock = () => cur.from + (performance.now() - cur.t0) / 1000 - cur.late
 
   function setLine(line) {
     if (!line) {
@@ -39,6 +55,7 @@ export function createVoice(net, { debug = false } = {}) {
     timer = 0
     state.id = null
     setLine(null)
+    clearTimeout(c.elTimer)
     if (c.el) {
       c.el.pause()
       c.el.src = ''
@@ -50,11 +67,12 @@ export function createVoice(net, { debug = false } = {}) {
   function tick() {
     if (!cur) return
     const t = clock()
-    if (t >= cur.clip.duration + END_GRACE) return close(true, { sendStop: true })
+    if (t >= cur.to + END_GRACE) return close(true, { sendStop: true })
     const tt = t - params.offset
     let idx = -1
     const hold = cur.clip.hold
     for (let i = 0; i < cur.clip.lines.length; i++) {
+      if (cur.seg >= 0 && i !== cur.seg) continue // tratto: si mostra solo la sua riga
       const l = cur.clip.lines[i]
       if (tt >= l.t0 && tt <= l.t1 + hold) idx = i
     }
@@ -64,26 +82,42 @@ export function createVoice(net, { debug = false } = {}) {
     }
   }
 
-  // Avvia una clip. Risolve true a fine clip (audio-ended, o durata + 0,3 s, o skip) e false se viene fermata con stop().
-  function play(id) {
+  // Avvia una clip (o un suo tratto: seg = indice della riga, -1 = tutta). Risolve true a fine clip (audio-ended, o fine +
+  // 0,3 s, o skip) e false se viene fermata con stop().
+  function start(id, seg) {
     const clip = vociById[id]
-    if (!clip) return Promise.resolve(true)
+    if (!clip || (seg >= 0 && !clip.lines[seg])) return Promise.resolve(true)
     if (cur) close(false, { sendStop: false }) // la nuova 'play' ferma comunque quella del telefono
+    const span = seg >= 0 ? segmentSpan(clip, seg) : { from: 0, to: clip.duration }
     return new Promise((resolve) => {
-      cur = { id, clip: { ...clip, hold: subtitleHold }, t0: performance.now(), late: 0, resolve, el: null, lineIdx: -2 }
+      const n = seg >= 0 ? ++seq : undefined
+      cur = { id, clip: { ...clip, hold: subtitleHold }, t0: performance.now(), late: 0, resolve, el: null, lineIdx: -2, from: span.from, to: span.to, n, seg, elTimer: 0 }
       state.id = id
-      net.send({ t: 'play', id })
+      if (seg >= 0) {
+        const r = (x) => Math.round(x * 1000) / 1000
+        net.send({ t: 'play', id, from: r(span.from), to: r(span.to), n })
+      } else net.send({ t: 'play', id })
       if (params.localAudio) {
         try {
           const el = new Audio('/audio/' + clip.file)
-          cur.el = el
-          el.play().catch(() => {})
+          const c = cur
+          c.el = el
+          const go = () => {
+            if (cur !== c) return
+            if (span.from > 0) el.currentTime = span.from
+            el.play().catch(() => {})
+            if (seg >= 0) c.elTimer = setTimeout(() => el.pause(), Math.max(0, (span.to - span.from) * 1000))
+          }
+          if (span.from > 0) el.addEventListener('loadedmetadata', go, { once: true })
+          else go()
         } catch {}
       }
       timer = setInterval(tick, TICK_MS)
       tick()
     })
   }
+  const play = (id) => start(id, -1)
+  const playSegment = (id, lineIdx) => start(id, lineIdx)
 
   // ferma la clip (e il telefono): chi aspettava riceve false
   function stop() {
@@ -98,12 +132,12 @@ export function createVoice(net, { debug = false } = {}) {
 
   const offs = [
     net.on('audio-started', (m) => {
-      if (!cur || m.id !== cur.id) return
+      if (!cur || m.id !== cur.id || m.n !== cur.n) return
       const late = Number(m.late)
       if (Number.isFinite(late) && late >= 0 && late < 60) cur.late = late
     }),
     net.on('audio-ended', (m) => {
-      if (cur && m.id === cur.id) close(true)
+      if (cur && m.id === cur.id && m.n === cur.n) close(true)
     }),
   ]
 
@@ -125,6 +159,7 @@ export function createVoice(net, { debug = false } = {}) {
     state,
     params,
     play,
+    playSegment,
     stop,
     skip,
     dispose,

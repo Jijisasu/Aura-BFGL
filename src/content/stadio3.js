@@ -14,6 +14,24 @@ export const suore = [
   { id: 'monaca_06', name: 'Di profilo, attraversa la navata', node: 'monaca_06', position: [-0.5, 0, 5.9], rotY: 0, height: 1.66 },
 ]
 
+// POPUP DELLE SUORE: quando una suora viene rivelata dalla lanterna compare vicino a lei un riquadro con un testo breve che si
+// scrive lettera per lettera (macchina da scrivere): il nome/titolo piccolo sopra (grottesco), il testo in serif.
+// Le suore non hanno voce. Santa Chiara NON ha popup (ha voce e sottotitoli).
+// ===== TESTI SEGNAPOSTO: SOSTITUIRE =====
+// Qui sotto ci sono 6 voci PROVVISORIE, ricavate dalle note del modellatore (aula_L3_info.json, ghost_placement). L'ordine e'
+// quello delle suore sopra (monaca_01 .. monaca_06). Sostituisci `titolo` e `testo` con i testi veri.
+export const popupSuore = [
+  { titolo: 'Monaca 1', testo: 'In piedi, le mani nascoste nelle maniche. [testo da inserire]' },
+  { titolo: 'Monaca 2', testo: 'Di tre quarti, le mani in preghiera. [testo da inserire]' },
+  { titolo: 'Monaca 3', testo: 'In ginocchio, in preghiera, accanto alle tombe. [testo da inserire]' },
+  { titolo: 'Monaca 4', testo: 'Curva, con le mani giunte. [testo da inserire]' },
+  { titolo: 'Monaca 5', testo: 'Il capo chino. [testo da inserire]' },
+  { titolo: 'Monaca 6', testo: 'Di profilo, attraversa la navata. [testo da inserire]' },
+]
+// comportamento dei popup: velocita' di scrittura (lettere al secondo), secondi con il testo completo prima della dissolvenza,
+// durata della dissolvenza, secondi fuori dal fascio dopo i quali il popup si spegne, distanza sopra la testa (px)
+export const popupTuning = { typeSpeed: 32, hold: 4, fade: 0.7, leaveAfter: 0.5, lift: 28 }
+
 // SEGNAPOSTO (si usa solo se i modelli finali non si caricano: aula segnaposto con ingresso a z = +22, palco a z = -22).
 // La camera sta ferma a circa (0, 2.6, 0) e guarda verso il palco (-Z).
 export const suorePlaceholder = [

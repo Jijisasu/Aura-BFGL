@@ -19,7 +19,15 @@ export const tuning = {
   snapBelow: 0.9, // sotto questa velocita' (rad/s) il richiamo si attiva
   keyKick: 2.2, // debug: rad/s aggiunti da ogni pressione di freccia
 
-  // fase A: uno scomparto e' "visto" se e' di fronte (+-facingDeg), il cilindro e' lento e resta cosi' per dwell secondi
+  // AVVICINAMENTO: a nebbia dissolta la camera parte dall'ingresso della stanza, dietro le colonne del portico (start: occhio in
+  // metri, guarda la ruota in z = 1 alla quota lookY) e durante la voce 'livello2' scivola piano verso la ruota, arrivando
+  // all'inquadratura "davanti al tamburo" esattamente a fine narrazione (durata = durata della clip)
+  approach: { start: { x: 0, y: 1.6, z: -8.4 }, lookY: 1.65 },
+  // fase A (ruota finale): ogni swipe = una rivoluzione completa del tamburo in questi secondi; a meta' si cambia oggetto
+  revolutionSeconds: 2.8,
+  minSwipe: 0.05, // sotto questa forza (v * swipeGain) lo swipe e' ignorato
+
+  // fase A (segnaposto a 3 scomparti): uno scomparto e' "visto" se e' di fronte (+-facingDeg), il cilindro e' lento e resta cosi' per dwell secondi
   facingDeg: 20,
   settleSpeed: 0.35,
   dwell: 1,

@@ -1,11 +1,11 @@
 <script setup>
-import { onMounted, onBeforeUnmount, ref, watch } from 'vue'
+import { onMounted, onBeforeUnmount, ref, reactive, watch } from 'vue'
 import * as THREE from 'three'
 import { buildSuora } from '../aula/suora.js'
 import { loadGlb } from '../aula/loadRoom.js'
 import { disposeObject } from '../aula/scene.js'
 import { buildSantaChiara } from '../aula/santaChiara.js'
-import { suore, suorePlaceholder, tuning, santaChiara, chiusura } from '../content/stadio3.js'
+import { suore, suorePlaceholder, tuning, santaChiara, chiusura, popupSuore, popupTuning } from '../content/stadio3.js'
 import { beamUniforms, setBeam } from '../aula/pointsReveal.js'
 import { wrapAngle } from '../orientation.js'
 import { aulaConfig } from '../aula/config.js'
@@ -21,6 +21,10 @@ import { aulaConfig } from '../aula/config.js'
 //     messaggi per moveStaleMs ci si ferma. In ?debug anche W/A/S/D.
 //   - TORCIA: SpotLight attaccata alla camera. Una suora e' rivelata se resta nel fascio per revealSeconds
 //     (bagliore caldo; le suore sono mute, resta il contatore delle trovate). Si possono trovare in qualunque momento.
+//   - POPUP: appena una suora e' rivelata compare vicino a lei (posizione proiettata sullo schermo, tenuta dentro i bordi, la
+//     segue mentre e' visibile) un riquadro con nome piccolo e testo che si scrive lettera per lettera (popupSuore in
+//     content/stadio3.js, testi segnaposto). Sfuma dopo `hold` secondi di testo completo o se la suora esce dal fascio; ogni
+//     suora ha il suo popup una volta sola. Santa Chiara non ne ha.
 //   - VOCI: all'inizio suona 'livello3'; quando si raggiunge Santa Chiara suona 'santa-chiara' (sottotitoli col suo nome,
 //     mostrati dal componente Subtitles in DisplayView).
 //   - SANTA CHIARA: sempre in scena, con bagliore tenue (idleLevel). Quando il giocatore entra a speakDistance metri
@@ -134,6 +138,8 @@ const nuns = nunDefs.map((def, i) => {
     mats,
     umats,
     feetY: feet.y,
+    feetX: feet.x,
+    feetZ: feet.z,
     phase: i * 1.7,
     aim: feet.clone().add(new THREE.Vector3(0, ghost ? h * 0.6 : p.nun.height * 0.65, 0)),
     head: feet.clone().add(new THREE.Vector3(0, p.nun.headHeight + 0.18, 0)),
@@ -281,10 +287,78 @@ const stopPeer = watch(peer, (v) => v && sendState())
 function reveal(n) {
   if (n.revealed) return
   n.revealed = true
+  startPopup(nuns.indexOf(n))
   n.focus = p.revealSeconds
   found = nuns.filter((x) => x.revealed).length
   readout.found = found
   props.net.send({ t: 'found', count: found })
+}
+
+// --- popup delle suore ---
+// stato per suora: st 0 = mai mostrato, 1 = si scrive, 2 = testo completo, 3 = dissolvenza, 4 = finito (non torna piu')
+const pops = nuns.map(() => ({ st: 0, chars: 0, t: 0, away: 0, op: 0 }))
+const popView = reactive(nuns.map((_, i) => ({ on: false, titolo: popupSuore[i]?.titolo || '', typed: '', rest: '' })))
+const popEls = []
+function startPopup(i) {
+  if (i < 0 || !popupSuore[i] || pops[i].st !== 0) return
+  pops[i].st = 1
+  popView[i].on = true
+  popView[i].typed = ''
+  popView[i].rest = popupSuore[i].testo
+}
+const popV = new THREE.Vector3()
+function popupStep(dt) {
+  const W = window.innerWidth
+  const H = window.innerHeight
+  const T = popupTuning
+  nuns.forEach((n, i) => {
+    const ps = pops[i]
+    const el = popEls[i]
+    if (ps.st === 0 || ps.st === 4) return
+    const text = popupSuore[i].testo
+    if (ps.st === 1) {
+      ps.chars += dt * T.typeSpeed
+      if (ps.chars >= text.length) {
+        ps.chars = text.length
+        ps.st = 2
+        ps.t = 0
+      }
+      const k = Math.floor(ps.chars)
+      if (popView[i].typed.length !== k) {
+        popView[i].typed = text.slice(0, k)
+        popView[i].rest = text.slice(k)
+      }
+    } else if (ps.st === 2) {
+      ps.t += dt
+      if (ps.t >= T.hold) ps.st = 3
+    }
+    // la suora esce dal fascio: dopo un attimo il popup si spegne
+    if (ps.st <= 2) {
+      ps.away = n.inBeam ? 0 : ps.away + dt
+      if (ps.away > T.leaveAfter) ps.st = 3
+    }
+    ps.op = ps.st === 3 ? ps.op - dt / Math.max(0.05, T.fade) : Math.min(1, ps.op + dt / 0.3)
+    if (ps.op <= 0 && ps.st === 3) {
+      ps.st = 4
+      ps.op = 0
+      popView[i].on = false
+      return
+    }
+    if (!el) return
+    // posizione: sopra la testa della suora (proiettata), tenuta dentro lo schermo
+    popV.set(n.feetX, n.holder.position.y + (n.def.height || 1.65) + 0.1, n.feetZ).project(camera)
+    if (popV.z > 1) {
+      el.style.opacity = '0'
+      return
+    }
+    const w = el.offsetWidth
+    const h = el.offsetHeight
+    const m = 16
+    const x = clamp((popV.x * 0.5 + 0.5) * W, w / 2 + m, W - w / 2 - m)
+    const y = clamp((-popV.y * 0.5 + 0.5) * H - T.lift, h + m, H - m)
+    el.style.transform = `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px) translate(-50%, -100%)`
+    el.style.opacity = clamp(ps.op, 0, 1).toFixed(3)
+  })
 }
 
 const tmpV = new THREE.Vector3()
@@ -418,6 +492,7 @@ function frame(dt, time) {
     }
   }
   santaChiaraStep(dt)
+  popupStep(dt)
 }
 
 // Santa Chiara: bagliore tenue (idleLevel); entro speakDistance sale a 1 in intensifySeconds e parla (una volta sola)
@@ -654,6 +729,13 @@ onBeforeUnmount(() => {
 <template>
   <div ref="rootEl" class="s3">
     <div ref="vigEl" class="beam"></div>
+    <!-- popup delle suore rivelate (testi segnaposto in content/stadio3.js) -->
+    <template v-for="(v, i) in popView" :key="i">
+      <div v-if="v.on" :ref="(el) => (popEls[i] = el)" class="popup" role="note">
+        <span class="who">{{ v.titolo }}</span>
+        <p><span>{{ v.typed }}</span><span class="rest">{{ v.rest }}</span></p>
+      </div>
+    </template>
   </div>
 </template>
 
@@ -667,5 +749,43 @@ onBeforeUnmount(() => {
 .beam {
   position: absolute;
   inset: 0;
+}
+.popup {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: min(19rem, 70vw);
+  box-sizing: border-box;
+  padding: 0.7rem 1.1rem 0.85rem;
+  opacity: 0;
+  background: rgba(10, 8, 6, 0.66);
+  border: 1px solid rgba(217, 201, 166, 0.45);
+  border-radius: 8px;
+  box-shadow: 0 0 24px 6px rgba(10, 8, 6, 0.4);
+  z-index: 40;
+  pointer-events: none;
+  will-change: transform, opacity;
+}
+.who {
+  display: block;
+  margin-bottom: 0.25rem;
+  font-family: var(--font-ui);
+  font-size: clamp(0.6rem, 0.9vw, 0.75rem);
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: #d9c9a6;
+}
+.popup p {
+  margin: 0;
+  font-family: var(--font-serif);
+  font-size: clamp(1rem, 1.6vw, 1.3rem);
+  line-height: 1.4;
+  color: #f7f0e4;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.7);
+}
+/* il testo non ancora scritto occupa gia' lo spazio (il riquadro non cresce mentre si scrive) ma non si vede */
+.rest {
+  color: transparent;
+  text-shadow: none;
 }
 </style>

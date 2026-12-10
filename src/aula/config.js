@@ -101,12 +101,11 @@ export const aulaConfig = {
     l2: { background: 0x2a2a2a, fog: { color: 0x2a2a2a, density: 0.016 }, hemi: 0.9, sun: 0.9, wheelLight: 3.5 },
     // polvere/memoria (aula_L2_points) sopra il livello 02: opacita' bassa; se non piace: opacity 0
     dust: { opacity: 0.15, size: 0.012 },
-    // ruota (nodo ruota_drum di aula_L2): UNA apertura da ~140 gradi e un ripiano a mezzaluna. Gli oggetti stanno sul ripiano
-    // (y locale shelfY) a radius dal centro, a stepDeg gradi uno dall'altro; i 3 "scomparti" sono 3 soste del tamburo a
-    // stepDeg gradi (non piu' 120: con una sola apertura non si potrebbero vedere). L'oggetto i e' quello dello scomparto i
-    // (0 ferro, 1 gomitolo, 2 spezie). scale = ingrandimento per leggibilita'
+    // ruota (nodo ruota_drum di aula_L2): UNA apertura da ~140 gradi e un ripiano a mezzaluna. Gli oggetti (0 ferro, 1 gomitolo,
+    // 2 spezie) stanno tutti al centro dell'apertura, sul ripiano (y locale shelfY) a radius dal centro, ma se ne vede UNO
+    // alla volta: a ogni swipe il tamburo fa un giro completo e a meta' giro (apertura girata di spalle) si cambia oggetto.
+    // scale = ingrandimento per leggibilita'
     wheel: {
-      stepDeg: 50,
       shelfY: 0.1,
       radius: 0.2,
       objects: [

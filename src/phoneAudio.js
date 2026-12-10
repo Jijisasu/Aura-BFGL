@@ -2,7 +2,9 @@
 // creato dentro il gesto INIZIA per il microfono, cosi' funziona anche su iOS Safari e su Android Chrome.
 // Le clip si scaricano e decodificano in ordine di esperienza (intro per prima) appena si preme INIZIA.
 // Comandi del display: {t:'play', id} (parte subito; se non e' ancora decodificata parte appena pronta) e {t:'stop'}.
-// Risposte: {t:'audio-started', id, late} (late = secondi tra 'play' e l'avvio) e {t:'audio-ended', id} a fine naturale.
+// {t:'play', id, from, to, n}: suona solo il tratto da `from` a `to` secondi (source.start(0, from, to - from)); `n` viene rimandato
+// indietro nelle risposte, cosi' il display distingue un tratto dal successivo.
+// Risposte: {t:'audio-started', id, late[, n]} (late = secondi tra 'play' e l'avvio) e {t:'audio-ended', id[, n]} a fine naturale.
 // Se una clip non si carica non si risponde nulla: il display va avanti con il suo orologio.
 import { voci, vociById } from './content/voci.js'
 
@@ -108,7 +110,7 @@ export function createPhoneAudio(net, hooks = {}) {
     ctx = null
   }
 
-  async function play(id) {
+  async function play(id, from, to, n) {
     if (!vociById[id] || !ctx) return
     stop()
     const req = { id, t0: performance.now() }
@@ -124,17 +126,22 @@ export function createPhoneAudio(net, hooks = {}) {
       src.connect(gain)
       gain.connect(ctx.destination)
       const c = { id, src, gain }
+      const extra = n === undefined ? {} : { n }
       src.onended = () => {
         if (current !== c) return
         current = null
         hooks.onEnd?.(id, true)
-        net.send({ t: 'audio-ended', id })
+        net.send({ t: 'audio-ended', id, ...extra })
         if (finishing) closeCtx()
       }
       current = c
-      src.start()
+      // tratto: from/to validi dentro la clip; altrimenti tutta la clip
+      const f0 = Number.isFinite(from) ? Math.min(Math.max(0, from), Math.max(0, buf.duration - 0.05)) : 0
+      const f1 = Number.isFinite(to) ? Math.min(buf.duration, to) : buf.duration
+      if (Number.isFinite(from) && Number.isFinite(to)) src.start(0, f0, Math.max(0.05, f1 - f0))
+      else src.start()
       hooks.onStart?.(id)
-      net.send({ t: 'audio-started', id, late: round((performance.now() - req.t0) / 1000) })
+      net.send({ t: 'audio-started', id, late: round((performance.now() - req.t0) / 1000), ...extra })
     } catch (e) {
       console.warn('[audio] riproduzione non riuscita:', id, e?.message || e)
     }

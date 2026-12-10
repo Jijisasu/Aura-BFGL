@@ -10,17 +10,20 @@ import { createDrum, STEP } from '../aula/drum.js'
 import { disposeObject } from '../aula/scene.js'
 import { createFogLayer } from '../fogLayer.js'
 import { tuning } from '../content/stadio2.js'
-import { suoraPerScomparto } from '../content/voci.js'
+import { suoraPerScomparto, vociById } from '../content/voci.js'
 import { chiusura } from '../content/stadio3.js'
 import { aulaConfig } from '../aula/config.js'
 
 // Stadio 2 (display): seconda aula (stessa camera dello stadio 1), nebbia che si dirada da sola, poi un cilindro
 // con 3 scomparti che si fa girare con gli swipe dal telefono.
-//   Voce: a nebbia dissolta suona 'livello2' (poi il cilindro diventa interattivo, 'active').
-//   Fase A "scopri": ogni scomparto va tenuto fermo davanti alla camera per ~1 s. Appena visto parte la clip della suora
-//     di quello scomparto (suora-1/2/3, sottotitoli col nome); la storia conta come vista quando la clip parte e non ne
-//     parte un'altra finche' una suona (girare il cilindro non la interrompe). Dopo la 3a clip (+ phaseBDelay) -> fase B.
-//     SKIP dal telefono ferma la clip e va alla fase B.
+//   Voce: a nebbia dissolta suona 'livello2' e nel frattempo la camera parte dall'ingresso (dietro le colonne) e scivola verso
+//     la ruota, arrivando all'inquadratura finale a fine narrazione. Solo allora il cilindro diventa interattivo ('active').
+//   Fase A "scopri" (ruota finale): l'apertura guarda la camera VUOTA. Ogni swipe fa fare al tamburo UN giro completo
+//     (360 gradi con ease, verso = segno dello swipe) e a meta' giro, con l'apertura girata di spalle, si cambia l'oggetto:
+//     ferro (Suor Angela), gomitolo (Suor Lucia), spezie (Suor Chiara Maria). Un solo oggetto e' visibile alla volta. A giro
+//     finito parte la clip della suora (sottotitoli col nome, la storia conta come vista); gli swipe durante un giro o una
+//     clip sono ignorati. Dopo la 3a clip (+ phaseBDelay) -> fase B. SKIP dal telefono ferma la clip e va alla fase B.
+//     (Il cilindro segnaposto a 3 scomparti, se manca il modello finale, usa ancora le 3 soste con "dwell".)
 //   Fase B "piu' veloce": girando veloce a lungo scende la notte (le luci della stanza si spengono, tutto vira al blu);
 //   a notte piena: un secondo di buio, poi la stanza e il cilindro vengono sostituiti dalla terza stanza, di notte.
 // ?debug&stadio=3 parte direttamente dalla terza stanza (?stadio=4 e' un alias di 3).
@@ -125,9 +128,8 @@ watch(peer, (v) => v && sendState())
 // --- Input (telefono e tastiera di debug) ---
 function kick(dw) {
   if (!active || mode !== 'play') return
-  // ruota finale, fase A: uno swipe porta di una sola sosta (velocita' limitata: sopra snapBelow quanto basta per una sosta)
-  const cap = drumIsFinal && phase === 'A' ? p.snapBelow + 1.3 : 40
-  omega = clamp(omega + dw, -cap, cap)
+  if (drumIsFinal && phase === 'A') return startRevolution(dw) // un giro per swipe
+  omega = clamp(omega + dw, -40, 40)
   snapping = false
 }
 
@@ -139,6 +141,7 @@ function onSwipe(m) {
 function onDrag(m) {
   const dx = Number(m.dx)
   if (!active || mode !== 'play' || !Number.isFinite(dx)) return
+  if (drumIsFinal && phase === 'A') return // ruota finale, fase A: solo gli swipe
   const now = performance.now()
   const d = clamp(dx, -400, 400) * p.dragGain // rad
   prevDragAt = lastDragAt
@@ -172,10 +175,12 @@ async function playNun(idx) {
   nunPlaying = false
   if (unmounted || !completed || phase !== 'A') return // fermata (SKIP): ci pensa skipToB
   if (seenCount === 3) phaseBT = p.phaseBDelay
+  else sendState() // di nuovo "Swipa per girare" per l'oggetto successivo
 }
 
 function enterPhaseB() {
   phase = 'B'
+  rev = null
   snapping = false
   sendState()
 }
@@ -186,6 +191,7 @@ function skipToB(force = false) {
   if (!active || mode !== 'play' || phase === 'B') return
   if (!force && seenCount < 1) return
   if (nunPlaying) props.voice.stop() // ferma anche l'audio sul telefono
+  rev = null
   seen.fill(true)
   seenCount = 3
   seenShown.value = 3
@@ -329,14 +335,50 @@ function startHold() {
   omega = dir * Math.max(Math.abs(omega), p.speedThreshold * 1.2)
 }
 
-// --- Soste del tamburo ---
-// segnaposto: 3 scomparti a 120 gradi, il cilindro gira all'infinito. Ruota finale: UNA apertura e 3 oggetti sul ripiano
-// a stepDeg gradi (config.finali.wheel); le soste valide sono 3 attorno a theta = PI (apertura verso la camera) e in fase A
-// il tamburo e' limitato a quel settore (in fase B gira libero).
-const WSTEP = (aulaConfig.finali.wheel.stepDeg * Math.PI) / 180
-const nearestStop = (th) => (drumIsFinal ? Math.PI + clamp(Math.round((th - Math.PI) / WSTEP), -1, 1) * WSTEP : Math.round(th / STEP) * STEP)
-const stopIndex = (th) =>
-  drumIsFinal ? clamp(Math.round((th - Math.PI) / WSTEP), -1, 1) + 1 : (((-Math.round(th / STEP)) % 3) + 3) % 3
+// --- Soste del tamburo (solo segnaposto) ---
+// segnaposto: 3 scomparti a 120 gradi, il cilindro gira all'infinito con 3 soste.
+const nearestStop = (th) => Math.round(th / STEP) * STEP
+const stopIndex = (th) => (((-Math.round(th / STEP)) % 3) + 3) % 3
+
+// --- Ruota finale, fase A: un giro completo per swipe, un oggetto alla volta ---
+const easeInOutCubic = (x) => (x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2)
+let rev = null // { t, dir, swapped, idx }: giro in corso
+let objNext = 0 // prossimo oggetto da portare (0 ferro, 1 gomitolo, 2 spezie); 3 = finiti
+function showObject(k) {
+  const list = scene?.room?.extras?.objects || []
+  list.forEach((h, i) => (h.visible = i === k))
+}
+function startRevolution(dw) {
+  if (rev || nunPlaying || objNext >= 3 || phaseBT >= 0 || Math.abs(dw) < p.minSwipe) return
+  rev = { t: 0, dir: Math.sign(dw) || 1, swapped: false, idx: objNext }
+  props.net.send({ t: 'hint', text: 'Ascolta…' })
+}
+function revolutionStep(dt) {
+  if (rev) {
+    rev.t += dt
+    const u = clamp(rev.t / Math.max(0.5, p.revolutionSeconds), 0, 1)
+    theta = Math.PI + rev.dir * Math.PI * 2 * easeInOutCubic(u)
+    if (!rev.swapped && u >= 0.5) {
+      rev.swapped = true // apertura di spalle: si cambia l'oggetto
+      showObject(rev.idx)
+    }
+    if (u >= 1) {
+      const idx = rev.idx
+      rev = null
+      theta = Math.PI // stessa posa, senza accumulare giri
+      objNext = idx + 1
+      seen[idx] = true
+      seenCount = seen.filter(Boolean).length
+      seenShown.value = seenCount
+      props.net.send({ t: 'seen', count: seenCount })
+      playNun(idx)
+    }
+  }
+  if (phaseBT >= 0) {
+    phaseBT -= dt
+    if (phaseBT < 0) enterPhaseB()
+  }
+}
 
 function physics(dt, now) {
   // fase A: mentre il dito trascina, il dito comanda (attrito alto). Fase B: attrito normale, il dito aggiunge velocita'.
@@ -349,21 +391,18 @@ function physics(dt, now) {
     omega *= Math.exp(-p.snapDamp * dt)
   }
   theta += omega * dt
-  if (drumIsFinal && phase === 'A') {
-    // fase A: il tamburo non va oltre le soste estreme (rimbalza piano)
-    const lim = WSTEP * 1.3
-    if (theta > Math.PI + lim) {
-      theta = Math.PI + lim
-      omega = -Math.abs(omega) * 0.25
-    } else if (theta < Math.PI - lim) {
-      theta = Math.PI - lim
-      omega = Math.abs(omega) * 0.25
-    }
-  }
   return nearest
 }
 
 function logic(dt, now) {
+  if (drumIsFinal && phase === 'A') {
+    omega = 0
+    revolutionStep(dt)
+    readout.omega = 0
+    readout.night = night
+    readout.seen = seenCount
+    return
+  }
   const nearest = physics(dt, now)
   const err = Math.abs(nearest - theta)
   const idx = stopIndex(theta) // scomparto rivolto alla camera
@@ -466,13 +505,13 @@ function fogStep(dt, now) {
 // a nebbia dissolta: narrazione del Livello 02, poi il cilindro diventa interattivo
 async function playLivello2() {
   narrating = true
+  startDolly(performance.now())
   sendState() // hint 'Ascolta…'
   await props.voice.play('livello2')
   if (unmounted) return
   narrating = false
-  active = true
-  counterOn.value = true
-  sendState()
+  finishDollyQuick(performance.now())
+  maybeActivate()
 }
 
 // --- FASE 05: risalita luminosa ---
@@ -524,6 +563,7 @@ function frame(now) {
   const dt = Math.min(0.05, (now - last) / 1000)
   last = now
 
+  dollyStep(now)
   if (ready && mode === 'play') {
     logic(dt, now)
     if (phase === 'B' && night >= 1) startHold()
@@ -565,12 +605,14 @@ async function build() {
     // modello finale: ruota_drum (con gli oggetti figli) e' gia' nella stanza; camera fissa davanti all'apertura
     drumGroup = finalDrum
     drumIsFinal = true
-    theta = Math.PI - WSTEP // parte con lo scomparto 0 (ferro) al centro dell'apertura
-    applyWheelCamera()
+    theta = Math.PI // l'apertura guarda la camera, VUOTA: il primo swipe porta il ferro
+    showObject(-1)
+    applyDolly(0) // la camera parte dall'ingresso, dietro le colonne
     collectLights()
     ready = true
     return
   }
+  dolly.done = true // segnaposto: la camera resta ferma
   const { pos, look } = scene.basePose
   const d = tuning.drum
   const fwd = new THREE.Vector3(look.x - pos.x, 0, look.z - pos.z)
@@ -609,15 +651,55 @@ async function build() {
   ready = true
 }
 
-// posa della camera davanti alla ruota (modelli finali): distanza dall'apertura, quota dell'occhio, quota guardata
+// posa finale della camera davanti alla ruota (modelli finali): distanza dall'apertura, quota dell'occhio, quota guardata
 const wheelCam = { distance: 1.75, eye: 2.05, lookY: 1.72 }
 const WHEEL = { x: 0, y: 1.65, z: 1 } // centro del tamburo in aula_L2
-function applyWheelCamera() {
+// punto di partenza dell'avvicinamento (modificabile dal pannello debug)
+const approach = { start: { ...tuning.approach.start }, lookY: tuning.approach.lookY }
+
+// AVVICINAMENTO: e = 0 (ingresso, dietro le colonne) .. 1 (davanti al tamburo)
+const dolly = { running: false, done: false, e: 0, t0: 0, dur: 20, sFrom: 0, quickT0: -1, s: 0 }
+const easeInOutSine = (x) => -(Math.cos(Math.PI * x) - 1) / 2
+function applyDolly(e) {
   if (!scene) return
+  dolly.e = e
+  const lerp = (a, b) => a + (b - a) * e
+  const st = approach.start
   scene.setFixedPose(
-    new THREE.Vector3(WHEEL.x, wheelCam.eye, WHEEL.z - wheelCam.distance),
-    new THREE.Vector3(WHEEL.x, wheelCam.lookY, WHEEL.z)
+    new THREE.Vector3(lerp(st.x, WHEEL.x), lerp(st.y, wheelCam.eye), lerp(st.z, WHEEL.z - wheelCam.distance)),
+    new THREE.Vector3(WHEEL.x, lerp(approach.lookY, wheelCam.lookY), WHEEL.z)
   )
+}
+function startDolly(now) {
+  if (!drumIsFinal || dolly.running || dolly.done) return
+  dolly.running = true
+  dolly.t0 = now
+  dolly.dur = Math.max(2, vociById.livello2?.duration || 20)
+  dolly.quickT0 = -1
+}
+// la narrazione e' finita (o saltata) prima dell'arrivo: si completa il movimento in 0,8 s
+function finishDollyQuick(now) {
+  if (!dolly.running || dolly.quickT0 >= 0) return
+  dolly.sFrom = dolly.s
+  dolly.quickT0 = now
+}
+function dollyStep(now) {
+  if (!dolly.running) return
+  if (dolly.quickT0 >= 0) dolly.s = dolly.sFrom + (1 - dolly.sFrom) * clamp((now - dolly.quickT0) / 800, 0, 1)
+  else dolly.s = clamp((now - dolly.t0) / 1000 / dolly.dur, 0, 1)
+  applyDolly(easeInOutSine(dolly.s))
+  if (dolly.s >= 1) {
+    dolly.running = false
+    dolly.done = true
+    maybeActivate()
+  }
+}
+// il cilindro diventa interattivo solo a narrazione finita E camera arrivata
+function maybeActivate() {
+  if (active || narrating || !dolly.done || unmounted || mode !== 'play') return
+  active = true
+  counterOn.value = true
+  sendState()
 }
 
 // --- Debug ---
@@ -642,10 +724,15 @@ async function setupPane() {
     startHold()
   })
   if (!props.direct3) {
-    const w = pane.addFolder({ title: 'Ruota e polvere (modelli finali)', expanded: false })
-    w.addBinding(wheelCam, 'distance', { label: 'Distanza camera (m)', min: 0.8, max: 5, step: 0.05 }).on('change', applyWheelCamera)
-    w.addBinding(wheelCam, 'eye', { label: 'Quota occhio (m)', min: 1.2, max: 2.8, step: 0.02 }).on('change', applyWheelCamera)
-    w.addBinding(wheelCam, 'lookY', { label: 'Quota guardata (m)', min: 1.2, max: 2.4, step: 0.02 }).on('change', applyWheelCamera)
+    const w = pane.addFolder({ title: 'Camera, ruota e polvere (modelli finali)', expanded: false })
+    w.addBinding(wheelCam, 'distance', { label: 'Distanza camera (m)', min: 0.8, max: 5, step: 0.05 }).on('change', () => applyDolly(dolly.e))
+    w.addBinding(wheelCam, 'eye', { label: 'Quota occhio (m)', min: 1.2, max: 2.8, step: 0.02 }).on('change', () => applyDolly(dolly.e))
+    w.addBinding(wheelCam, 'lookY', { label: 'Quota guardata (m)', min: 1.2, max: 2.4, step: 0.02 }).on('change', () => applyDolly(dolly.e))
+    // avvicinamento: posizione di partenza della camera (all'ingresso, dietro le colonne)
+    w.addBinding(approach.start, 'x', { label: 'Partenza x (m)', min: -3, max: 3, step: 0.05 }).on('change', () => applyDolly(dolly.e))
+    w.addBinding(approach.start, 'y', { label: 'Partenza quota (m)', min: 1, max: 3, step: 0.05 }).on('change', () => applyDolly(dolly.e))
+    w.addBinding(approach.start, 'z', { label: 'Partenza z (m)', min: -9.4, max: -1, step: 0.1 }).on('change', () => applyDolly(dolly.e))
+    w.addBinding(approach, 'lookY', { label: 'Quota guardata alla partenza (m)', min: 1, max: 2.4, step: 0.02 }).on('change', () => applyDolly(dolly.e))
     const dust = { opacity: aulaConfig.finali.dust.opacity, size: aulaConfig.finali.dust.size }
     const setDust = () => {
       for (const m of scene?.room?.extras?.dustMats || []) {
@@ -679,7 +766,7 @@ onMounted(() => {
         snapping = false
       },
       get state() {
-        return { theta, omega, mode, phase, seenCount, night, active }
+        return { theta, omega, mode, phase, seenCount, night, active, objNext, rev: !!rev, dolly: dolly.e, dollyDone: dolly.done, nunPlaying }
       },
     }
   offs = [props.net.on('swipe', onSwipe), props.net.on('drag', onDrag), props.net.on('skip', () => skipToB())]

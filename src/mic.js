@@ -27,7 +27,8 @@ export async function startMic() {
   try {
     stream = await navigator.mediaDevices.getUserMedia({
       audio: {
-        echoCancellation: false,
+        // echo cancellation attiva: nello stadio 1 la voce esce dal telefono mentre si soffia nel microfono
+        echoCancellation: true,
         noiseSuppression: false,
         autoGainControl: false,
       },

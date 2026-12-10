@@ -74,11 +74,12 @@ async function buildL2() {
       const holder = new THREE.Group()
       holder.name = 'scomparto_' + i
       // Il tamburo ha UNA sola apertura (larga ~140 gradi, centrata sul +Z locale) e un ripiano a mezzaluna sullo stesso lato.
-      // Gli oggetti stanno sul ripiano a (1 - i) * stepDeg gradi dal centro dell'apertura (+step, 0, -step): lo scomparto i
-      // guarda la camera quando theta = PI + (i - 1) * step (vedi Stadio2). L'asse lungo X dell'oggetto resta tangente.
-      const phi = (1 - i) * rad(w.stepDeg)
-      holder.position.set(Math.sin(phi) * w.radius, w.shelfY, Math.cos(phi) * w.radius)
-      holder.rotation.y = phi + rad(cfg.rotYDeg || 0)
+      // Si vede UN oggetto alla volta: tutti e 3 stanno nello stesso punto del ripiano, al centro dell'apertura (con
+      // theta = PI l'apertura guarda la camera), ma uno solo e' visibile (Stadio2 li accende a turno mentre l'apertura e'
+      // girata dall'altra parte).
+      holder.position.set(0, w.shelfY, w.radius)
+      holder.rotation.y = rad(cfg.rotYDeg || 0)
+      holder.visible = false
       obj.scale.setScalar(cfg.scale)
       obj.rotation.x = rad(cfg.tiltXDeg || 0) // il ferro, piatto, si legge male dal davanti: lo si appoggia inclinato verso la camera
       obj.position.y = cfg.lift || 0

@@ -6,15 +6,17 @@ import { createAulaScene } from '../aula/scene.js'
 import { aulaConfig } from '../aula/config.js'
 import { createFogLayer } from '../fogLayer.js'
 import { tuning as tuning2 } from '../content/stadio2.js'
+import { buildSegments } from '../content/stadio1.js'
 
 // Stadio 1 (display): l'aula 3D e' dietro alla nebbia. Il soffio dal telefono ({t:"mic", level})
-// fa avanzare un progresso 0..1 che non scende mai e guida camera e nebbia. Le voci (props.voice) scandiscono lo stadio:
+// fa avanzare un progresso p 0..1 che non scende mai e guida camera, nebbia e barra.
 //   entry  -> logo, QR e "Scansiona per entrare" (il soffio e' ignorato)
 //   intro  -> INIZIA ({t:'inizia'}): suona 'intro' sulla nebbia bianca d'ingresso (solo logo)
-//   listen -> Livello 01: suona 'livello1-a'; il soffio e' disabilitato finche' non finisce
-//   blow   -> si soffia: nebbia e camera avanzano (nessun testo); a progresso 1 si passa a
-//   closing-> suona 'livello1-b' (la nebbia resta aperta); alla fine la nebbia si richiude e lo stadio finisce (ended)
-// Con ?debug&scena=aula si parte subito da 'listen'.
+//   blow   -> Livello 01: si soffia fin dall'inizio. La NARRAZIONE e' guidata dal soffio: le righe di 'livello1-a' e poi di
+//             'livello1-b' sono un elenco di tratti (src/content/stadio1.js); il tratto k parte quando p >= soglia k, se non
+//             ne suona un altro; un tratto iniziato suona fino in fondo. Senza soffio la narrazione aspetta dopo il tratto in
+//             corso. Quando p = 1 E l'ultimo tratto e' finito la nebbia si richiude e lo stadio finisce (ended).
+// Con ?debug&scena=aula si parte subito da 'blow'.
 const props = defineProps({ net: Object, code: String, voice: Object })
 // 'done': lo stadio e' finito e la nebbia e' fitta da un po': il genitore passa allo stadio 2
 const emit = defineEmits(['done'])
@@ -31,7 +33,10 @@ const aulaEl = ref(null)
 const fogEl = ref(null)
 const veil = ref(null)
 const barEl = ref(null)
-const mode = ref('entry') // entry | intro | listen | blow | closing
+const mode = ref('entry') // entry | intro | blow
+const segs = buildSegments()
+let segIdx = 0 // prossimo tratto da raccontare
+let segPlaying = false
 const levelOn = ref(false) // Livello 01 iniziato: badge e barra
 const paneHost = ref(null)
 const blown = ref(false) // c'e' gia' stato almeno un soffio
@@ -115,24 +120,27 @@ async function runIntro() {
   sendState()
   if (!(await props.voice.play('intro')) || tok !== runToken || unmounted) return
   levelOn.value = true
-  runLevel1(tok)
+  runLevel1()
 }
 
-async function runLevel1(tok = ++runToken) {
-  mode.value = 'listen'
-  sendState()
-  if (!(await props.voice.play('livello1-a')) || tok !== runToken || unmounted) return
+// Livello 01: si soffia subito (nessun "Ascolta…"); la narrazione parte dal soffio (vedi narrationStep)
+function runLevel1() {
   mode.value = 'blow'
+  segIdx = 0
+  segPlaying = false
   sendState()
 }
 
-async function runOutro() {
-  const tok = ++runToken
-  mode.value = 'closing'
-  sendState()
-  await props.voice.play('livello1-b')
-  if (tok !== runToken || unmounted) return
-  finish()
+// Un tratto per volta: parte se nessun tratto suona e la soglia del successivo e' raggiunta. Una volta partito arriva in fondo.
+async function narrationStep() {
+  if (mode.value !== 'blow' || ended || segPlaying || segIdx >= segs.length || progress < segs[segIdx].thr) return
+  const tok = runToken
+  const sg = segs[segIdx]
+  segPlaying = true
+  await props.voice.playSegment(sg.id, sg.line)
+  if (tok !== runToken || unmounted) return // annullato (salto, ricomincia, smontaggio): non si tocca piu' lo stato
+  segPlaying = false
+  segIdx++ // anche se il tratto e' stato interrotto dal pannello debug ("Salta la voce"): si va avanti
 }
 
 // --- Fine e ripartenza ---
@@ -149,13 +157,13 @@ function skipToStage2() {
   props.voice.stop()
   if (!ended) {
     progress = 1
-    mode.value = 'closing'
     finish(true)
   }
   skipping = true
 }
 
 function restart() {
+  runToken++
   props.voice.stop()
   progress = 0
   ended = false
@@ -181,17 +189,21 @@ function frame(now) {
   // poi sale fino al massimo poco sopra la soglia
   const range = Math.max(0.05, (1 - params.threshold) * 0.4)
   const over = mic - params.threshold
-  // il soffio conta solo in modalita' 'blow'; mentre suona 'livello1-b' la nebbia resta aperta
+  // il soffio conta in modalita' 'blow' (dall'inizio del Livello 01). A p = 1 la nebbia resta aperta finche' non finisce
+  // l'ultimo tratto di narrazione.
   const blowing = mode.value === 'blow' && !ended
-  const s = ended ? 0 : mode.value === 'closing' ? 0.9 : !blowing ? 0 : held ? 1 : over > 0 ? Math.min(1, 0.5 + (0.5 * over) / range) : 0
+  const s = ended ? 0 : blowing && progress >= 1 ? 0.9 : !blowing ? 0 : held ? 1 : over > 0 ? Math.min(1, 0.5 + (0.5 * over) / range) : 0
 
   // avanzamento cumulativo: non scende mai
-  if (blowing && s > 0) {
+  if (blowing && s > 0 && progress < 1) {
     progress = Math.min(1, progress + (s * dt) / Math.max(1, params.totalSeconds))
     if (!blown.value) blown.value = true
   }
   if (ended) endTimer += dt
-  if (blowing && progress >= 1) runOutro()
+  if (blowing) {
+    narrationStep()
+    if (progress >= 1 && segIdx >= segs.length && !segPlaying) finish()
+  }
 
   scene?.update(dt, now / 1000, progress, params.stopAt)
   fogLayer?.update(dt, now / 1000, s, ended)

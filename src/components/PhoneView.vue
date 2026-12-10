@@ -38,7 +38,8 @@ const inStage2 = computed(() => phase.value.includes('stadio2'))
 const onSync = computed(() => !started.value && ['ingresso', 'intro', 'stadio1'].includes(phase.value))
 
 // Voci: il telefono riproduce l'audio comandato dal display ({t:'play', id} / {t:'stop'}), vedi src/phoneAudio.js.
-// Il livello del microfono si manda a 0 mentre l'audio suona (e per un attimo dopo): niente falsi soffi.
+// Il livello del microfono si manda a 0 mentre l'audio suona (e per un attimo dopo): niente falsi soffi. NON nello stadio 1,
+// dove la voce suona mentre si soffia (il progresso si bloccherebbe): li' il microfono usa echoCancellation (src/mic.js).
 const playingId = ref(null)
 let muteMicUntil = 0
 const audio = createPhoneAudio(net, {
@@ -53,9 +54,9 @@ const nowPlaying = computed(() => {
   if (playingId.value === null) return ''
   return vociById[playingId.value]?.speaker || 'in ascolto'
 })
-const listening = computed(() => playingId.value !== null || hint.value.startsWith('Ascolta'))
+const listening = computed(() => phase.value !== 'stadio1' && (playingId.value !== null || hint.value.startsWith('Ascolta')))
 net.on('play', (m) => {
-  if (typeof m.id === 'string' && !ended.value) audio.play(m.id)
+  if (typeof m.id === 'string' && !ended.value) audio.play(m.id, Number(m.from), Number(m.to), Number.isFinite(Number(m.n)) && m.n !== null ? Number(m.n) : undefined)
 })
 net.on('stop', () => audio.stop())
 let fake = false // debug: senza microfono
@@ -76,7 +77,7 @@ function tick() {
   let level = 0
   if (mic) level = mic.read()
   else if (debug) level = fakeLevel.value
-  if (playingId.value !== null || performance.now() < muteMicUntil) level = 0
+  if (phase.value !== 'stadio1' && (playingId.value !== null || performance.now() < muteMicUntil)) level = 0
   shownLevel.value = level
   net.send({ t: 'mic', level: Math.round(level * 1000) / 1000 })
 }
