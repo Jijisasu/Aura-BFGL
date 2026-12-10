@@ -1,11 +1,7 @@
-// Stadio 2 (cilindro rotante): didascalie e parametri di default. Modifica qui testi e valori.
+// Stadio 2 (cilindro rotante): parametri di default. Modifica qui i valori.
 
-// Una didascalia per scomparto (0, 1, 2): compare sotto il cilindro quando lo scomparto e' fermo davanti alla camera.
-export const captions = [
-  'Lorem ipsum dolor sit amet, consectetur adipiscing elit. Sed do eiusmod tempor incididunt ut labore.',
-  'Ut enim ad minim veniam, quis nostrud exercitation ullamco laboris nisi ut aliquip ex ea commodo.',
-  'Duis aute irure dolor in reprehenderit in voluptate velit esse cillum dolore eu fugiat nulla pariatur.',
-]
+// Le didascalie lorem sono sostituite dalle voci reali: testi e tempi dei sottotitoli stanno in src/content/voci.js
+// (scomparto 0, 1, 2 -> suora-1 Angela, suora-2 Lucia, suora-3 Chiara Maria).
 
 export const tuning = {
   // secondi tra "nebbia fitta" (fine stadio 1) e il cambio di stanza
@@ -28,7 +24,6 @@ export const tuning = {
   settleSpeed: 0.35,
   dwell: 1,
   phaseBDelay: 2, // pausa tra l'ultimo scomparto visto e l'inizio della fase B
-  captionFade: 0.8,
 
   // fase B: la notte (0..1) sale mentre |omega| > speedThreshold, scende piano altrimenti (al secondo)
   speedThreshold: 4,

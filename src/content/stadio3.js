@@ -1,4 +1,4 @@
-// Stadio 3 (le suore): posizioni, didascalie e parametri. Modifica qui testi e valori.
+// Stadio 3 (le suore): posizioni e parametri (le voci e i sottotitoli stanno in src/content/voci.js; le suore trovate sono mute). Modifica qui testi e valori.
 //
 // Coordinate: sono quelle dell'aula segnaposto (ingresso a z = +22, palco a z = -22, y verso l'alto).
 // `position` = punto dei PIEDI della suora. La camera sta ferma a circa (0, 2.6, 0) e guarda verso il palco (-Z):
@@ -12,33 +12,28 @@ export const suore = [
     id: 'sinistra',
     name: 'La suora tra i sedili',
     position: [-5.2, 0.84, 0.5],
-    caption: 'Lorem ipsum dolor sit amet, consectetur adipiscing elit. Sed do eiusmod tempor incididunt ut labore et dolore.',
   },
   {
     id: 'destra',
     name: 'La suora vicino alla parete',
     position: [7.4, 0.24, -5],
-    caption: 'Ut enim ad minim veniam, quis nostrud exercitation ullamco laboris. Duis aute irure dolor in reprehenderit.',
   },
   {
     id: 'palco',
     name: 'La suora sul palco',
     position: [-6.5, 0.9, -15.5], // fuori dal fascio iniziale (~23 gradi a sinistra): va cercata
-    caption: 'Excepteur sint occaecat cupidatat non proident, sunt in culpa qui officia deserunt mollit anim id est laborum.',
   },
   // opzionale per ogni suora: model: '/models/altra-suora.glb' (altrimenti vale tuning.model.url)
 ]
 
 // Santa Chiara: la quarta e ultima figura. Sta sul palco, al centro, sempre visibile fin dall'inizio dello stadio con
 // un bagliore tenue (idleLevel). Non si trova con la torcia: quando il giocatore arriva a speakDistance metri da lei
-// (distanza orizzontale) bagliore e luce salgono a pieno in intensifySeconds e compare la sua didascalia (una volta sola). `position` = punto dei PIEDI (coordinate dell'aula segnaposto).
+// (distanza orizzontale) bagliore e luce salgono a pieno in intensifySeconds e parte la sua voce 'santa-chiara' (una volta sola). `position` = punto dei PIEDI (coordinate dell'aula segnaposto).
 // Segnaposto: come la suora ma piu' alta (scale), veste avorio, aureola e luce calda. Modello opzionale: /models/santa-chiara.glb
 // (stesse convenzioni di suora.glb: piedi nell'origine, rivolta verso +Z, alta ~1,7 m prima della scala `scale`).
 export const santaChiara = {
   name: 'Santa Chiara',
   position: [0, 0.9, -16.5],
-  caption:
-    'Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore. Ut enim ad minim veniam, quis nostrud exercitation ullamco laboris nisi ut aliquip.',
   speakDistance: 4, // m (orizzontali): entro questa distanza si illumina e parla
   idleLevel: 0.3, // livello di bagliore/luce/aureola prima di parlare (0..1), cosi' si vede al buio
   intensifySeconds: 1.5, // tempo per salire da idleLevel a 1
@@ -51,7 +46,6 @@ export const santaChiara = {
   lightColor: 0xffc880,
   lightIntensity: 5, // PointLight a glow = 1
   lightDistance: 14,
-  captionScale: 1.25, // didascalia piu' grande di quelle delle suore
   model: {
     url: '/models/santa-chiara.glb',
     transform: { scale: 1, x: 0, y: 0, z: 0, rotY: 0 },
@@ -69,7 +63,7 @@ export const tuning = {
   bobFreq: 1.8,
   // dopo `recenter` dal telefono la vista torna avanti (verso il palco) con una dissolvenza di questa durata (s)
   recenterSeconds: 0.8,
-  // didascalia di Santa Chiara: pausa dopo che comincia ad illuminarsi (s)
+  // pausa (s) tra l'arrivo da Santa Chiara (che comincia ad illuminarsi) e l'inizio della sua voce
   arrivalDelay: 0.3,
 
   // rivelazione: tempo (s) con il fascio sulla suora; fuori dal fascio il contatore scende di focusDecay s al secondo
@@ -77,11 +71,6 @@ export const tuning = {
   beamAngleDeg: 14, // semi-apertura del fascio (gradi): vale per la luce e per il riconoscimento
   focusDecay: 1.5,
   maxDistance: 60, // oltre questa distanza (m) non si rivela
-
-  // didascalia: caratteri al secondo, secondi di pausa dopo la scrittura, durata della dissolvenza
-  typeSpeed: 28,
-  captionHold: 3,
-  captionFade: 0.6,
 
   // bagliore della suora rivelata: dissolvenza in entrata (s), valore col fascio sopra, valore di riposo
   glowFade: 0.6,
@@ -110,11 +99,11 @@ export const tuning = {
   },
 }
 
-// FASE 05 (chiusura e reset): dopo che Santa Chiara ha finito di parlare e passa closeDelay secondi parte la
+// FASE 05 (chiusura e reset): dopo che la voce di Santa Chiara e' finita e passa closeDelay secondi parte la
 // "risalita luminosa": per riseSeconds la camera sale (lift, metri) e si inclina verso l'alto (tilt, radianti)
 // mentre la scena sfuma nella nebbia bianca; poi resta bianco ancora holdWhite secondi e l'installazione si resetta.
 export const chiusura = {
-  closeDelay: 4,
+  closeDelay: 2,
   riseSeconds: 7,
   holdWhite: 1.2,
   lift: 6,

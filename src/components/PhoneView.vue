@@ -2,6 +2,8 @@
 import { ref, reactive, computed, onBeforeUnmount } from 'vue'
 import { connect } from '../net.js'
 import { startMic } from '../mic.js'
+import { createPhoneAudio } from '../phoneAudio.js'
+import { vociById } from '../content/voci.js'
 import { orientationToLook, wrapAngle } from '../orientation.js'
 import Logo from './Logo.vue'
 
@@ -33,7 +35,29 @@ const waiting = computed(() => ['fine-stadio1', 'stadio2-attesa'].includes(phase
 const inStage3 = computed(() => phase.value === 'stadio3' || phase.value === 'santa-chiara')
 const found = ref(0) // stadio 3: suore trovate 0..3
 const inStage2 = computed(() => phase.value.includes('stadio2'))
-const onSync = computed(() => !started.value && (phase.value === 'ingresso' || phase.value === 'stadio1'))
+const onSync = computed(() => !started.value && ['ingresso', 'intro', 'stadio1'].includes(phase.value))
+
+// Voci: il telefono riproduce l'audio comandato dal display ({t:'play', id} / {t:'stop'}), vedi src/phoneAudio.js.
+// Il livello del microfono si manda a 0 mentre l'audio suona (e per un attimo dopo): niente falsi soffi.
+const playingId = ref(null)
+let muteMicUntil = 0
+const audio = createPhoneAudio(net, {
+  onStart: (id) => (playingId.value = id),
+  onEnd: () => {
+    playingId.value = null
+    muteMicUntil = performance.now() + 500
+  },
+})
+// "♪ in ascolto" oppure il nome di chi parla
+const nowPlaying = computed(() => {
+  if (playingId.value === null) return ''
+  return vociById[playingId.value]?.speaker || 'in ascolto'
+})
+const listening = computed(() => playingId.value !== null || hint.value.startsWith('Ascolta'))
+net.on('play', (m) => {
+  if (typeof m.id === 'string' && !ended.value) audio.play(m.id)
+})
+net.on('stop', () => audio.stop())
 let fake = false // debug: senza microfono
 const fakeLevel = ref(0)
 const shownLevel = ref(0)
@@ -52,6 +76,7 @@ function tick() {
   let level = 0
   if (mic) level = mic.read()
   else if (debug) level = fakeLevel.value
+  if (playingId.value !== null || performance.now() < muteMicUntil) level = 0
   shownLevel.value = level
   net.send({ t: 'mic', level: Math.round(level * 1000) / 1000 })
 }
@@ -87,6 +112,7 @@ async function onStart() {
     if (micRes.status === 'fulfilled') {
       mic = micRes.value
       sensors.mic = 'ok'
+      audio.attach(mic.ctx) // stesso AudioContext del microfono (creato dentro il gesto INIZIA): serve per le voci
     } else {
       sensors.mic = 'no'
       error.value = micRes.reason?.message || 'Microfono non disponibile.'
@@ -100,7 +126,7 @@ async function onStart() {
     } else sensors.gyro = 'no'
 
     if (!mic) return // microfono obbligatorio: resta la schermata con l'errore (e INIZIA per riprovare)
-    if (phase.value !== 'ingresso' && phase.value !== 'stadio1') return stopAll()
+    if (!['ingresso', 'intro', 'stadio1'].includes(phase.value)) return stopAll()
     await wait(900) // il tempo di leggere l'esito dei sensori
     started.value = true
     startSending()
@@ -115,6 +141,9 @@ async function onStart() {
 // Debug: senza microfono, invia il livello dello slider
 function startFake() {
   fake = true
+  try {
+    audio.attach(new (window.AudioContext || window.webkitAudioContext)())
+  } catch {}
   started.value = true
   startSending()
   net.send({ t: 'inizia' })
@@ -149,6 +178,7 @@ function endSession() {
   clearInterval(stickTimer)
   stopGyro()
   stopAll()
+  audio.finish() // lascia finire la clip in corso (chiusura) e poi chiude l'AudioContext
   net.close()
 }
 
@@ -158,7 +188,7 @@ net.on('phase', (m) => {
   if (m.phase === 'fine') return endSession()
   if (m.phase === 'stadio3') needRef = true // il riferimento del giroscopio si prende all'inizio dello stadio 3
   if (m.phase === 'fine-stadio1' || m.phase === 'stadio3' || m.phase === 'santa-chiara' || m.phase.includes('stadio2')) stopAll()
-  else if (m.phase === 'stadio1' && started.value && !timer) {
+  else if ((m.phase === 'stadio1' || m.phase === 'intro') && started.value && !timer) {
     // lo stadio e' ripartito: il microfono vero chiede un nuovo tocco, quello finto riparte da solo
     if (fake) startSending()
     else started.value = false
@@ -453,6 +483,7 @@ onBeforeUnmount(() => {
   clearInterval(stickTimer)
   stopGyro()
   stopAll()
+  audio.dispose()
   net.close()
 })
 </script>
@@ -470,6 +501,7 @@ onBeforeUnmount(() => {
       <div class="status" :class="{ ok: conn.ok }">
         <span class="dot"></span>{{ conn.text }}
       </div>
+      <div v-if="nowPlaying" class="nowplaying" role="status">♪ {{ nowPlaying }}</div>
 
       <template v-if="waiting">
         <p class="title">{{ hint }}</p>
@@ -575,8 +607,8 @@ onBeforeUnmount(() => {
           <rect x="9" y="3" width="6" height="11" rx="3" />
           <path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21M8.5 21h7" />
         </svg>
-        <h1 class="title">Soffia nel microfono</h1>
-        <div class="meterbox">
+        <h1 class="title">{{ listening ? 'Ascolta…' : 'Soffia nel microfono' }}</h1>
+        <div v-if="!listening" class="meterbox">
           <span class="label">Intensità del soffio</span>
           <div class="meter" aria-hidden="true"><i :style="{ width: shownLevel * 100 + '%' }"></i></div>
         </div>
@@ -616,6 +648,20 @@ onBeforeUnmount(() => {
 }
 .status.ok {
   color: #4a7a5c;
+}
+.nowplaying {
+  position: absolute;
+  top: calc(env(safe-area-inset-top) + 40px);
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 5px 14px;
+  font-size: 12px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  color: #2f3943;
+  border: 1.5px solid rgba(47, 57, 67, 0.55);
+  border-radius: 999px;
 }
 .dot {
   display: inline-block;

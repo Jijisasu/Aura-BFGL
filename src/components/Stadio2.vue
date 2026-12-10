@@ -9,19 +9,24 @@ import { loadGlb } from '../aula/loadRoom.js'
 import { createDrum, STEP } from '../aula/drum.js'
 import { disposeObject } from '../aula/scene.js'
 import { createFogLayer } from '../fogLayer.js'
-import { captions, tuning } from '../content/stadio2.js'
+import { tuning } from '../content/stadio2.js'
+import { suoraPerScomparto } from '../content/voci.js'
 import { chiusura } from '../content/stadio3.js'
 
 // Stadio 2 (display): seconda aula (stessa camera dello stadio 1), nebbia che si dirada da sola, poi un cilindro
 // con 3 scomparti che si fa girare con gli swipe dal telefono.
-//   Fase A "scopri": ogni scomparto va tenuto fermo davanti alla camera per ~1 s. Visti tutti e 3 -> fase B.
+//   Voce: a nebbia dissolta suona 'livello2' (poi il cilindro diventa interattivo, 'active').
+//   Fase A "scopri": ogni scomparto va tenuto fermo davanti alla camera per ~1 s. Appena visto parte la clip della suora
+//     di quello scomparto (suora-1/2/3, sottotitoli col nome); la storia conta come vista quando la clip parte e non ne
+//     parte un'altra finche' una suona (girare il cilindro non la interrompe). Dopo la 3a clip (+ phaseBDelay) -> fase B.
+//     SKIP dal telefono ferma la clip e va alla fase B.
 //   Fase B "piu' veloce": girando veloce a lungo scende la notte (le luci della stanza si spengono, tutto vira al blu);
 //   a notte piena: un secondo di buio, poi la stanza e il cilindro vengono sostituiti dalla terza stanza, di notte.
 // ?debug&stadio=3 parte direttamente dalla terza stanza (?stadio=4 e' un alias di 3).
 // FASE 05 (chiusura): quando Stadio3 emette 'chiusura' (Santa Chiara ha finito di parlare + pausa) parte la
 // "risalita luminosa": la camera sale e si inclina verso l'alto mentre la scena sfuma nella nebbia bianca. Si invia
 // phase 'fine' al telefono e, a risalita finita, si emette 'fine' (DisplayView resetta l'installazione).
-const props = defineProps({ net: Object, code: String, stopAt: Number, direct3: Boolean })
+const props = defineProps({ net: Object, code: String, voice: Object, stopAt: Number, direct3: Boolean })
 const emit = defineEmits(['fine'])
 
 const query = new URLSearchParams(location.search)
@@ -32,14 +37,12 @@ const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?
 const aulaEl = ref(null)
 const fogEl = ref(null)
 const veil = ref(null)
-const capEl = ref(null)
 const blackEl = ref(null)
 const vignetteEl = ref(null)
 const riseEl = ref(null)
 const seenShown = ref(0) // scomparti visti (contatore e pallini sul display)
 const counterOn = ref(false)
 const paneHost = ref(null)
-const captionText = ref('')
 const peer = props.net.peer
 const everPaired = ref(false)
 watch(peer, (v) => v && (everPaired.value = true), { immediate: true })
@@ -76,8 +79,9 @@ let seenCount = 0
 let dwellIdx = -1
 let dwellT = 0
 let phaseBT = -1 // conto alla rovescia verso la fase B
-let capIdx = -1
-let capOp = 0
+let narrating = true // suona 'livello2': il cilindro non e' ancora interattivo
+let nunPlaying = false // suona la clip di una suora
+let chiusuraDone = false
 let lastNightKey = ''
 let lastBlack = -1
 
@@ -108,7 +112,7 @@ function sendState() {
     return // dalla terza stanza in poi fase, testo e conteggio li invia Stadio3
   } else if (!active) {
     net.send({ t: 'phase', phase: 'stadio2-attesa' })
-    net.send({ t: 'hint', text: 'Guarda lo schermo' })
+    net.send({ t: 'hint', text: narrating && fogDone ? 'Ascolta…' : 'Guarda lo schermo' })
   } else {
     net.send({ t: 'phase', phase: 'stadio2' })
     net.send({ t: 'hint', text: phase === 'A' ? 'Swipa per girare il cilindro' : 'Più veloce!' })
@@ -158,6 +162,15 @@ function onKey(e) {
 }
 
 // --- Logica ---
+// clip della suora dello scomparto idx; a fine clip, se erano state sentite tutte e 3, parte il conto alla rovescia per la fase B
+async function playNun(idx) {
+  nunPlaying = true
+  const completed = await props.voice.play(suoraPerScomparto[idx])
+  nunPlaying = false
+  if (unmounted || !completed || phase !== 'A') return // fermata (SKIP): ci pensa skipToB
+  if (seenCount === 3) phaseBT = p.phaseBDelay
+}
+
 function enterPhaseB() {
   phase = 'B'
   snapping = false
@@ -169,6 +182,7 @@ function enterPhaseB() {
 function skipToB(force = false) {
   if (!active || mode !== 'play' || phase === 'B') return
   if (!force && seenCount < 1) return
+  if (nunPlaying) props.voice.stop() // ferma anche l'audio sul telefono
   seen.fill(true)
   seenCount = 3
   seenShown.value = 3
@@ -273,7 +287,6 @@ async function swapToNight() {
   counterOn.value = false
   finita.value = true
   stage3.value = true
-  if (capEl.value) capEl.value.style.opacity = '0'
   revealT = 0
   sendState()
   props.net.send({ t: 'vibrate', pattern: [100, 50, 100, 50, 200] })
@@ -290,7 +303,6 @@ function startHold() {
   // la ruota NON si ferma: continua a girare (anzi accelera un poco) finche' lo schermo e' nero
   const dir = Math.sign(omega) || 1
   omega = dir * Math.max(Math.abs(omega), p.speedThreshold * 1.2)
-  if (capEl.value) capEl.value.style.opacity = '0'
 }
 
 function physics(dt, now) {
@@ -314,19 +326,20 @@ function logic(dt, now) {
   const settled = Math.abs(omega) < p.settleSpeed && err <= (p.facingDeg * Math.PI) / 180
 
   if (phase === 'A') {
-    // scomparto visto = di fronte e fermo per `dwell` secondi di fila
-    if (settled) {
+    // scomparto visto = di fronte e fermo per `dwell` secondi di fila (conta solo a cilindro interattivo, cioe' dopo 'livello2')
+    if (settled && active) {
       if (dwellIdx !== idx) {
         dwellIdx = idx
         dwellT = 0
       }
       dwellT += dt
-      if (dwellT >= p.dwell && !seen[idx]) {
+      // uno scomparto e' "visto" quando parte la sua clip; mentre ne suona un'altra si aspetta (il tempo di sosta resta)
+      if (dwellT >= p.dwell && !seen[idx] && !nunPlaying) {
         seen[idx] = true
         seenCount = seen.filter(Boolean).length
         seenShown.value = seenCount
         props.net.send({ t: 'seen', count: seenCount })
-        if (seenCount === 3) phaseBT = p.phaseBDelay
+        playNun(idx)
       }
     } else {
       dwellIdx = -1
@@ -335,11 +348,6 @@ function logic(dt, now) {
     if (phaseBT >= 0) {
       phaseBT -= dt
       if (phaseBT < 0) enterPhaseB()
-    }
-    // didascalia
-    if (settled && idx !== capIdx) {
-      capIdx = idx
-      captionText.value = captions[idx] ?? ''
     }
   } else {
     // fase B: la notte sale solo con velocita' alta e sostenuta (e le luci tornano se si rallenta)
@@ -355,15 +363,6 @@ function logic(dt, now) {
       }
     }
     applyNight(night)
-  }
-
-  // opacita' della didascalia: solo in fase A, a cilindro fermo e di fronte
-  const capTarget = phase === 'A' && settled && capIdx === idx ? 1 : 0
-  const fade = reduce ? 0.2 : p.captionFade
-  capOp += (capTarget - capOp) * (1 - Math.exp(-(4 / fade) * dt))
-  if (capEl.value) {
-    capEl.value.style.opacity = capOp.toFixed(3)
-    capEl.value.style.transform = reduce ? '' : `translateY(${((1 - capOp) * 10).toFixed(2)}px)`
   }
 
   readout.omega = omega
@@ -416,10 +415,20 @@ function fogStep(dt, now) {
       old?.dispose()
       if (fogLayer === old) fogLayer = null
     }, 600)
-    active = true
-    counterOn.value = true
-    sendState()
+    playLivello2()
   }
+}
+
+// a nebbia dissolta: narrazione del Livello 02, poi il cilindro diventa interattivo
+async function playLivello2() {
+  narrating = true
+  sendState() // hint 'Ascolta…'
+  await props.voice.play('livello2')
+  if (unmounted) return
+  narrating = false
+  active = true
+  counterOn.value = true
+  sendState()
 }
 
 // --- FASE 05: risalita luminosa ---
@@ -431,6 +440,8 @@ function startRise() {
   if (riseT >= 0 || unmounted || !scene) return
   riseT = 0
   const net = props.net
+  chiusuraDone = false
+  props.voice.play('chiusura').then(() => (chiusuraDone = true)) // sul telefono parte prima di 'fine' (l'audio continua anche a sessione conclusa)
   net.send({ t: 'phase', phase: 'fine' })
   net.send({ t: 'hint', text: 'Grazie per la visita' })
   net.send({ t: 'vibrate', pattern: [200, 80, 200] })
@@ -457,7 +468,8 @@ function riseStep(dt, now) {
   fogLayer?.update(dt, now / 1000, 0, false)
   if (fogEl.value) fogEl.value.style.opacity = smooth((riseT / T) * 1.4).toFixed(3)
   if (riseEl.value) riseEl.value.style.opacity = smooth((riseT - T * 0.3) / (T * 0.7)).toFixed(3)
-  if (!riseDone && riseT >= T + chiusura.holdWhite) {
+  // il reset aspetta anche la fine della voce di chiusura
+  if (!riseDone && riseT >= T + chiusura.holdWhite && chiusuraDone) {
     riseDone = true
     emit('fine')
   }
@@ -562,6 +574,7 @@ async function setupPane() {
     skipToB(true)
     startHold()
   })
+  props.voice.addToPane(pane)
   const ph = f.addFolder({ title: 'Telefono finto' })
   ph.addButton({ title: 'Apri telefono finto' }).on('click', () => window.open(`/c/${props.code}?debug`, '_blank'))
 }
@@ -572,6 +585,7 @@ onMounted(() => {
   offs = [props.net.on('swipe', onSwipe), props.net.on('drag', onDrag), props.net.on('skip', () => skipToB())]
   if (debug) window.addEventListener('keydown', onKey)
   if (props.direct3) {
+    narrating = false
     fogDone = true
     if (veil.value) veil.value.style.display = 'none'
     if (fogEl.value) fogEl.value.style.display = 'none'
@@ -609,14 +623,8 @@ onBeforeUnmount(() => {
     <div ref="veil" class="layer veil"></div>
     <div ref="fogEl" class="layer"></div>
 
-    <div class="bottom">
-      <div ref="capEl" class="caption" aria-live="polite">
-        <p>{{ captionText }}</p>
-      </div>
-    </div>
-
     <div ref="vignetteEl" class="layer vignette"></div>
-    <Stadio3 v-if="stage3 && sceneRef" :net="net" :scene="sceneRef" :pane="paneRef" @chiusura="startRise" />
+    <Stadio3 v-if="stage3 && sceneRef" :net="net" :voice="voice" :scene="sceneRef" :pane="paneRef" @chiusura="startRise" />
 
     <!-- badge del livello (2 = sottosuolo, 3 = eco) e, a destra, contatore dei giri -->
     <LevelBadge tone="dark">{{ stage3 ? "Livello 03 · L'Eco" : 'Livello 02 · Sottosuolo' }}</LevelBadge>
@@ -702,37 +710,6 @@ onBeforeUnmount(() => {
   background: #000;
   opacity: 0;
   pointer-events: none;
-}
-.bottom {
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  display: flex;
-  justify-content: center;
-  padding: 0 24px clamp(24px, 6vh, 64px);
-  pointer-events: none;
-}
-.caption {
-  position: relative;
-  max-width: 38rem;
-  opacity: 0;
-  text-align: center;
-  will-change: opacity, transform;
-}
-/* sottotitoli: riquadro in basso al centro */
-.caption p {
-  margin: 0;
-  padding: 1.1rem 1.8rem;
-  background: rgba(14, 10, 7, 0.58);
-  border: 1px solid rgba(247, 240, 228, 0.35);
-  border-radius: 6px;
-  font-family: var(--font-serif);
-  font-size: clamp(1.15rem, 2.1vw, 1.7rem);
-  line-height: 1.6;
-  letter-spacing: 0.01em;
-  color: #f7f0e4;
-  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.7), 0 0 24px rgba(0, 0, 0, 0.55);
 }
 .pane {
   position: absolute;

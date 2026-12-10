@@ -9,8 +9,13 @@
 // trovate >= 2. Poi invia {t:'recenter'} e look yaw 0 / pitch 0, e cammina in avanti ({t:'move', x:0, y:1}, 20/s) verso
 // Santa Chiara finche' non arriva la fase 'santa-chiara' (ne stampa il tempo). Allora rilascia il joystick
 // ({t:'move', x:0, y:0}) e aspetta la fase 'fine' (chiusura: Santa Chiara finisce di parlare, ~4 s, risalita luminosa ~7 s):
-// ricevuta quella esce con 0. Esce con 1 dopo 240 s.
+// ricevuta quella esce con 0. Esce con 1 dopo 420 s (le voci allungano parecchio l'esperienza).
+// Voci: non riproduce audio. A {t:'play', id} risponde subito {t:'audio-started', id, late:0} e, dopo la durata della clip
+// (src/content/voci.js), {t:'audio-ended', id}; {t:'stop'} annulla. Soffia solo quando il suggerimento dice di soffiare
+// (il display comunque ignora il soffio finche' e' disabilitato).
 // Serve Node 24 (WebSocket globale).
+
+import { vociById } from '../src/content/voci.js'
 
 const argv = process.argv.slice(2)
 const [hostArg, codeArg] = argv.filter((a) => !a.startsWith('--'))
@@ -46,17 +51,27 @@ function done(code, msg) {
   } catch {}
   process.exit(code)
 }
-setTimeout(() => done(1, `TIMEOUT: 240 s senza arrivare alla fase fine (fase attuale: ${phase}, trovate: ${found}/3)`), 240_000)
+setTimeout(() => done(1, `TIMEOUT: 420 s senza arrivare alla fase fine (fase attuale: ${phase}, trovate: ${found}/3)`), 420_000)
 
 // --- Ingresso: il tasto INIZIA del telefono ---
 every(1000, () => {
   if (phase === 'ingresso') send({ t: 'inizia' })
 })
 
-// --- Stadio 1: soffio ---
+// --- Stadio 1: soffio (solo quando il suggerimento dice di soffiare) ---
 every(50, () => {
-  if (phase === 'stadio1') send({ t: 'mic', level: 0.8 })
+  if (phase === 'stadio1' && hint.startsWith('Soffia')) send({ t: 'mic', level: 0.8 })
 })
+
+// --- Voci: finta riproduzione ---
+let playTimer = null
+function onPlay(id) {
+  const clip = vociById[id]
+  clearTimeout(playTimer)
+  if (!clip) return
+  send({ t: 'audio-started', id, late: 0 })
+  playTimer = setTimeout(() => send({ t: 'audio-ended', id }), clip.duration * 1000)
+}
 
 // --- Stadio 2, fase A: swipe lenti ogni 4 s finche' seen == 3 ---
 every(4000, () => {
@@ -167,7 +182,9 @@ function connect() {
       } else if (phase === 'fine') {
         done(0, `OK: fase fine ricevuta dopo ${((Date.now() - t0) / 1000).toFixed(1)} s`)
       }
-    } else if (m.t === 'seen') seen = Number(m.count) || 0
+    } else if (m.t === 'play') onPlay(m.id)
+    else if (m.t === 'stop') clearTimeout(playTimer)
+    else if (m.t === 'seen') seen = Number(m.count) || 0
     else if (m.t === 'found') found = Number(m.count) || 0
     else if (m.t === 'hint') hint = String(m.text || '')
   }

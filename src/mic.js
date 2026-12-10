@@ -64,6 +64,8 @@ export async function startMic() {
   let level = 0
 
   return {
+    // AudioContext condiviso: il telefono lo usa anche per riprodurre le voci (stesso contesto creato nel gesto INIZIA)
+    ctx,
     // Livello smussato 0..1, da chiamare a ogni frame.
     read() {
       analyser.getByteFrequencyData(freq)
@@ -83,8 +85,16 @@ export async function startMic() {
       level += (raw - level) * (raw > level ? 0.5 : 0.12) // attacco rapido, rilascio lento
       return level
     },
+    // ferma il microfono ma lascia vivo l'AudioContext (serve ancora per le voci)
     stop() {
       stream.getTracks().forEach((t) => t.stop())
+      try {
+        source.disconnect()
+      } catch {}
+    },
+    // chiude anche l'AudioContext
+    close() {
+      this.stop()
       ctx.close?.()
     },
   }

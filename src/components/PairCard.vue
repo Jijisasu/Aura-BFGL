@@ -6,8 +6,9 @@ import Logo from './Logo.vue'
 // QR e codice per abbinare il telefono.
 //  - entry: FASE 01 "Ingresso e sincronizzazione": logo (che contiene gia' il titolo), QR e "Scansiona per entrare" (nessuna scheda).
 //    Quando il telefono e' collegato (connected) al posto del QR c'e' l'invito a premere INIZIA sul telefono.
+//  - entry + quiet (con telefono collegato): solo il logo, mentre suona l'introduzione.
 //  - senza entry: scheda compatta usata quando il telefono si scollega a meta' esperienza.
-const props = defineProps({ code: String, everPaired: Boolean, entry: Boolean, connected: Boolean })
+const props = defineProps({ code: String, everPaired: Boolean, entry: Boolean, connected: Boolean, quiet: Boolean })
 const qr = ref('')
 const joinUrl = `${location.origin}/c/${props.code}`
 
@@ -21,7 +22,8 @@ onMounted(() => {
 <template>
   <div v-if="entry" class="entry">
     <Logo width="min(30vw, 42vh, 380px)" />
-    <template v-if="connected">
+    <template v-if="connected && quiet"></template>
+    <template v-else-if="connected">
       <p class="label">Connesso</p>
       <p class="sub">Premi INIZIA sul telefono</p>
     </template>

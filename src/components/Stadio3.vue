@@ -19,23 +19,21 @@ import { aulaConfig } from '../aula/config.js'
 //     sul piano XZ. Velocita' con smorzamento, posizione limitata a variants[3].walk, quota dell'occhio fissa. Senza
 //     messaggi per moveStaleMs ci si ferma. In ?debug anche W/A/S/D.
 //   - TORCIA: SpotLight attaccata alla camera. Una suora e' rivelata se resta nel fascio per revealSeconds
-//     (bagliore caldo + didascalia con macchina da scrivere). Si possono trovare in qualunque momento.
+//     (bagliore caldo; le suore sono mute, resta il contatore delle trovate). Si possono trovare in qualunque momento.
+//   - VOCI: all'inizio suona 'livello3'; quando si raggiunge Santa Chiara suona 'santa-chiara' (sottotitoli col suo nome,
+//     mostrati dal componente Subtitles in DisplayView).
 //   - SANTA CHIARA: sempre in scena, con bagliore tenue (idleLevel). Quando il giocatore entra a speakDistance metri
-//     (orizzontali) bagliore e luce salgono a pieno (intensifySeconds), compare la didascalia (una sola volta) e il
-//     telefono riceve phase 'santa-chiara', hint e vibrazione. Poi non succede altro.
-//   - CHIUSURA (fase 5): quando la didascalia di Santa Chiara e' tutta scritta e passano chiusura.closeDelay secondi
-//     (o dal pulsante debug) emette 'chiusura': Stadio2 fa la risalita luminosa e DisplayView resetta tutto.
-const props = defineProps({ net: Object, scene: Object, pane: Object })
+//     (orizzontali) bagliore e luce salgono a pieno (intensifySeconds, con un lieve respiro mentre parla), parte la sua voce
+//     (una sola volta) e il telefono riceve phase 'santa-chiara', hint e vibrazione.
+//   - CHIUSURA (fase 5): quando la sua clip e' finita e passano chiusura.closeDelay secondi (o dal pulsante debug)
+//     emette 'chiusura': Stadio2 fa la risalita luminosa (con la voce 'chiusura') e DisplayView resetta tutto.
+const props = defineProps({ net: Object, voice: Object, scene: Object, pane: Object })
 const emit = defineEmits(['chiusura'])
 
 const debug = new URLSearchParams(location.search).has('debug')
 const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false
 
 const rootEl = ref(null)
-const capEl = ref(null)
-const capTextEl = ref(null)
-const scEl = ref(null)
-const scTextEl = ref(null)
 const vigEl = ref(null)
 const peer = props.net.peer
 
@@ -203,12 +201,14 @@ let unmounted = false
 let found = 0
 let scReached = false // Santa Chiara ha parlato (una volta sola)
 let scT = 0 // secondi dall'inizio dell'intensificazione
-let scCap = null // { chars, op, shown }
-let scDoneT = 0 // secondi da quando la sua didascalia e' tutta scritta
+let scSpeaking = false // suona la clip di Santa Chiara
+let closeTimer = 0
 let closing = false
 function requestClose() {
   if (closing) return
   closing = true
+  clearTimeout(closeTimer)
+  props.voice.stop() // se Santa Chiara parla ancora (pulsante debug) la si ferma
   emit('chiusura')
 }
 function sendState() {
@@ -226,84 +226,12 @@ function reveal(n) {
   n.focus = p.revealSeconds
   found = nuns.filter((x) => x.revealed).length
   readout.found = found
-  const i = nuns.indexOf(n)
-  if (!cap || cap.state !== 'type') startCaption(i)
-  else queue.push(i)
   props.net.send({ t: 'found', count: found })
-}
-
-// --- didascalie delle suore ---
-let cap = null // { i, text, chars, state: 'type' | 'hold' | 'fade', holdT, op, shown }
-const queue = []
-function startCaption(i) {
-  cap = { i, text: nuns[i].def.caption || '', chars: 0, state: 'type', holdT: 0, op: 0, shown: -1 }
 }
 
 const tmpV = new THREE.Vector3()
 const camPos = new THREE.Vector3()
 const fwd = new THREE.Vector3()
-
-function captionStep(dt) {
-  if (!cap && queue.length) startCaption(queue.shift())
-  const el = capEl.value
-  if (!cap) {
-    if (el) el.style.opacity = '0'
-    return
-  }
-  const n = nuns[cap.i]
-  if (cap.state === 'type') {
-    cap.chars += p.typeSpeed * dt
-    if (cap.chars >= cap.text.length) {
-      cap.chars = cap.text.length
-      cap.state = 'hold'
-      cap.holdT = 0
-    }
-  } else if (cap.state === 'hold') {
-    cap.holdT += dt
-    // dopo la pausa sfuma, ma se il fascio e' ancora su di lei resta (a meno che ne aspetti un'altra)
-    if (cap.holdT >= p.captionHold && (queue.length || !n.inBeam)) cap.state = 'fade'
-  } else if (n.inBeam && !queue.length) {
-    cap.state = 'hold'
-    cap.holdT = 0
-  }
-  const fading = cap.state === 'fade'
-  cap.op = clamp(cap.op + (fading ? -dt / Math.max(0.05, p.captionFade) : dt / 0.3), 0, 1)
-  if (fading && cap.op <= 0) {
-    cap = null
-    if (el) el.style.opacity = '0'
-    return
-  }
-  if (!el) return
-
-  // testo
-  const shown = Math.floor(cap.chars)
-  if (shown !== cap.shown && capTextEl.value) {
-    cap.shown = shown
-    capTextEl.value.textContent = '«' + cap.text.slice(0, shown) + (shown >= cap.text.length ? '»' : '')
-  }
-
-  // posizione: accanto alla testa della suora (proiettata sullo schermo), tenuta dentro lo schermo
-  tmpV.copy(n.head).applyMatrix4(camera.matrixWorldInverse)
-  if (tmpV.z > -0.1) {
-    el.style.opacity = '0' // dietro la camera
-    return
-  }
-  tmpV.copy(n.head).project(camera)
-  const W = window.innerWidth
-  const H = window.innerHeight
-  const w = Math.min(384, W * 0.7)
-  const h = el.offsetHeight
-  const m = 16
-  const sx = (tmpV.x * 0.5 + 0.5) * W
-  const sy = (-tmpV.y * 0.5 + 0.5) * H
-  let left = sx + 34
-  if (left + w > W - m) left = sx - 34 - w
-  left = clamp(left, m, Math.max(m, W - w - m))
-  const top = clamp(sy - 18, m, Math.max(m, H - h - m))
-  el.style.width = w + 'px'
-  el.style.transform = `translate3d(${left.toFixed(1)}px, ${top.toFixed(1)}px, 0)`
-  el.style.opacity = cap.op.toFixed(3)
-}
 
 // --- frame (chiamato da Stadio2 dopo la posa della camera, prima del rendering) ---
 const easeIO = (x) => -(Math.cos(Math.PI * clamp(x, 0, 1)) - 1) / 2
@@ -401,7 +329,6 @@ function frame(dt) {
       mt.emissiveIntensity = n.glow * p.glowIntensity
     }
   }
-  captionStep(dt)
   santaChiaraStep(dt)
 }
 
@@ -413,6 +340,18 @@ function triggerSanta() {
   net.send({ t: 'hint', text: 'Guarda lo schermo' })
   net.send({ t: 'vibrate', pattern: [80, 40, 80] })
   net.send({ t: 'phase', phase: 'santa-chiara' })
+  playSanta()
+}
+
+// la sua voce parte dopo arrivalDelay; alla fine, dopo chiusura.closeDelay, parte la fase 5
+async function playSanta() {
+  await new Promise((r) => setTimeout(r, p.arrivalDelay * 1000))
+  if (unmounted || closing) return
+  scSpeaking = true
+  const completed = await props.voice.play('santa-chiara')
+  scSpeaking = false
+  if (unmounted || closing || !completed) return
+  closeTimer = setTimeout(requestClose, chiusura.closeDelay * 1000)
 }
 
 function santaChiaraStep(dt) {
@@ -420,50 +359,15 @@ function santaChiaraStep(dt) {
   if (!scReached && Math.hypot(px - sc.feet.x, pz - sc.feet.z) <= sp.speakDistance) triggerSanta()
   if (scReached) scT += dt
   const idle = d.idleLevel
-  sc.glow = scReached ? idle + (1 - idle) * easeIO(scT / Math.max(0.05, d.intensifySeconds)) : idle
+  const base = scReached ? idle + (1 - idle) * easeIO(scT / Math.max(0.05, d.intensifySeconds)) : idle
+  // mentre parla il bagliore "respira" appena
+  sc.glow = scSpeaking && !reduce ? base * (1 + 0.07 * Math.sin(scT * 2.4)) : base
   for (const mt of sc.mats) {
     mt.emissive.set(d.glowColor)
     mt.emissiveIntensity = sc.glow * d.glowIntensity
   }
-  sc.haloMat.opacity = sc.glow
+  sc.haloMat.opacity = Math.min(1, sc.glow)
   sc.light.intensity = sc.glow * d.lightIntensity
-  const el = scEl.value
-  if (!el) return
-  if (!scReached || scT < p.arrivalDelay) {
-    el.style.opacity = '0'
-    return
-  }
-  if (!scCap) scCap = { chars: 0, op: 0, shown: -1 }
-  scCap.chars = Math.min(d.caption.length, scCap.chars + p.typeSpeed * dt)
-  if (scCap.chars >= d.caption.length) {
-    scDoneT += dt
-    if (scDoneT >= chiusura.closeDelay) requestClose()
-  }
-  scCap.op = clamp(scCap.op + dt / 0.6, 0, 1)
-  const shown = Math.floor(scCap.chars)
-  if (shown !== scCap.shown && scTextEl.value) {
-    scCap.shown = shown
-    scTextEl.value.textContent = '«' + d.caption.slice(0, shown) + (shown >= d.caption.length ? '»' : '')
-  }
-  // centrata sotto di lei (ai piedi, proiettati sullo schermo), tenuta dentro lo schermo; nascosta se e' dietro la camera
-  tmpV.copy(sc.feet).applyMatrix4(camera.matrixWorldInverse)
-  if (tmpV.z > -0.1) {
-    el.style.opacity = '0'
-    return
-  }
-  tmpV.copy(sc.feet).project(camera)
-  const W = window.innerWidth
-  const H = window.innerHeight
-  const w = Math.min(640, W * 0.8)
-  const h = el.offsetHeight
-  const m = 16
-  const sx = (tmpV.x * 0.5 + 0.5) * W
-  const sy = (-tmpV.y * 0.5 + 0.5) * H
-  const left = clamp(sx - w / 2, m, Math.max(m, W - w - m))
-  const top = clamp(sy + 22, m, Math.max(m, H - h - m))
-  el.style.width = w + 'px'
-  el.style.transform = `translate3d(${left.toFixed(1)}px, ${top.toFixed(1)}px, 0)`
-  el.style.opacity = scCap.op.toFixed(3)
 }
 const offFrame = props.scene.onFrame(frame)
 
@@ -570,6 +474,7 @@ watch(
 onMounted(() => {
   sendState()
   loadModels()
+  props.voice.play('livello3') // narrazione d'apertura del Livello 03 (con sottotitoli)
   if (debug) {
     window.addEventListener('mousedown', onMouseDown)
     window.addEventListener('mousemove', onMouseMove)
@@ -586,6 +491,7 @@ const offMove = props.net.on('move', onMove)
 
 onBeforeUnmount(() => {
   unmounted = true
+  clearTimeout(closeTimer)
   stopPeer()
   offFrame()
   offLook()
@@ -616,8 +522,6 @@ onBeforeUnmount(() => {
 <template>
   <div ref="rootEl" class="s3">
     <div ref="vigEl" class="beam"></div>
-    <div ref="capEl" class="cap" aria-live="polite"><p ref="capTextEl"></p></div>
-    <div ref="scEl" class="cap sc" aria-live="polite"><p ref="scTextEl"></p></div>
   </div>
 </template>
 
@@ -631,29 +535,5 @@ onBeforeUnmount(() => {
 .beam {
   position: absolute;
   inset: 0;
-}
-.cap {
-  position: absolute;
-  left: 0;
-  top: 0;
-  opacity: 0;
-  padding: 0.7rem 1rem;
-  background: rgba(8, 6, 10, 0.55);
-  border-radius: 0.6rem;
-  box-shadow: 0 0 28px 10px rgba(8, 6, 10, 0.45);
-  will-change: transform, opacity;
-}
-.cap.sc p {
-  font-size: clamp(1.25rem, 2.1vw, 1.7rem);
-  text-align: center;
-}
-.cap p {
-  margin: 0;
-  font-family: var(--font-serif);
-  font-size: clamp(1rem, 1.7vw, 1.35rem);
-  line-height: 1.5;
-  letter-spacing: 0.01em;
-  color: #f7f0e4;
-  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.8);
 }
 </style>

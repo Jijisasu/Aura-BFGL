@@ -2,6 +2,8 @@
 import { ref, shallowRef, onBeforeUnmount } from 'vue'
 import Stadio1 from './Stadio1.vue'
 import Stadio2 from './Stadio2.vue'
+import Subtitles from './Subtitles.vue'
+import { createVoice } from '../voice.js'
 import { connect, randomCode, normalizeCode } from '../net.js'
 import { aulaConfig } from '../aula/config.js'
 
@@ -15,7 +17,12 @@ if (initialCode.length !== 4) {
 // codice e connessione sono riassegnati a ogni reset (FASE 05): un nuovo visitatore scansiona un nuovo QR
 const code = ref(initialCode)
 const net = shallowRef(connect(initialCode, 'display'))
-onBeforeUnmount(() => net.value.close())
+// Voci e sottotitoli: un solo controllore per connessione (src/voice.js), condiviso da tutti gli stadi e dal componente Subtitles
+const voice = shallowRef(createVoice(net.value, { debug: new URLSearchParams(location.search).has('debug') }))
+onBeforeUnmount(() => {
+  voice.value.dispose()
+  net.value.close()
+})
 
 // Macchina a stati degli stadi: 1 -> 2 -> (reset) -> 1. Stadio1 emette 'done' quando la nebbia e' fitta e pronta al cambio;
 // lo stadio 2 parte coperto da un velo opaco dello stesso colore, quindi il cambio non si vede.
@@ -37,11 +44,13 @@ function onDone(info) {
 // Reset dell'installazione: il telefono ha gia' ricevuto phase 'fine' (e si e' disconnesso). Si chiude la vecchia
 // stanza, si genera un nuovo codice (salvato in sessionStorage), ci si riconnette e si torna alla FASE 01.
 function onFine() {
+  voice.value.dispose()
   net.value.close()
   const next = randomCode()
   sessionStorage.setItem('roomCode', next)
   code.value = next
   net.value = connect(next, 'display')
+  voice.value = createVoice(net.value, { debug: new URLSearchParams(location.search).has('debug') })
   direct3.value = false
   stopAt.value = aulaConfig.stopFraction
   stage.value = 1
@@ -51,8 +60,9 @@ function onFine() {
 
 <template>
   <div :key="runKey" class="wrap" :class="{ fade: runKey > 0 }">
-    <Stadio1 v-if="stage === 1" :net="net" :code="code" @done="onDone" />
-    <Stadio2 v-else :net="net" :code="code" :stop-at="stopAt" :direct3="direct3" @fine="onFine" />
+    <Stadio1 v-if="stage === 1" :net="net" :code="code" :voice="voice" @done="onDone" />
+    <Stadio2 v-else :net="net" :code="code" :voice="voice" :stop-at="stopAt" :direct3="direct3" @fine="onFine" />
+    <Subtitles :voice="voice" />
   </div>
 </template>
 

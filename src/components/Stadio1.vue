@@ -5,14 +5,17 @@ import LevelBadge from './LevelBadge.vue'
 import { createAulaScene } from '../aula/scene.js'
 import { aulaConfig } from '../aula/config.js'
 import { createFogLayer } from '../fogLayer.js'
-import { title, paragraphs, timing } from '../content/intro.js'
 import { tuning as tuning2 } from '../content/stadio2.js'
 
 // Stadio 1 (display): l'aula 3D e' dietro alla nebbia. Il soffio dal telefono ({t:"mic", level})
-// fa avanzare un progresso 0..1 che non scende mai e guida camera, testi e nebbia.
-// FASE 01 (ingresso): finche' il telefono non preme INIZIA ({t:'inizia'}) si vedono logo, QR e "Scansiona per entrare"
-// e il soffio viene ignorato. Con ?debug&scena=aula si parte subito.
-const props = defineProps({ net: Object, code: String })
+// fa avanzare un progresso 0..1 che non scende mai e guida camera e nebbia. Le voci (props.voice) scandiscono lo stadio:
+//   entry  -> logo, QR e "Scansiona per entrare" (il soffio e' ignorato)
+//   intro  -> INIZIA ({t:'inizia'}): suona 'intro' sulla nebbia bianca d'ingresso (solo logo)
+//   listen -> Livello 01: suona 'livello1-a'; il soffio e' disabilitato finche' non finisce
+//   blow   -> si soffia: nebbia e camera avanzano (nessun testo); a progresso 1 si passa a
+//   closing-> suona 'livello1-b' (la nebbia resta aperta); alla fine la nebbia si richiude e lo stadio finisce (ended)
+// Con ?debug&scena=aula si parte subito da 'listen'.
+const props = defineProps({ net: Object, code: String, voice: Object })
 // 'done': lo stadio e' finito e la nebbia e' fitta da un po': il genitore passa allo stadio 2
 const emit = defineEmits(['done'])
 
@@ -22,18 +25,15 @@ const debug = query.has('debug')
 const skipPairing = debug && query.get('scena') === 'aula'
 const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false
 
-const STAGES = [title, ...paragraphs] // 6 testi: "Benvenuto" + 5 paragrafi
-const LAST = STAGES.length - 1
+const END_HOLD = 0.5 // s tra la fine dello stadio (nebbia che si richiude) e il passaggio allo stadio 2, oltre alla nebbia piena
 
 const aulaEl = ref(null)
 const fogEl = ref(null)
 const veil = ref(null)
-const slide = ref(null)
 const barEl = ref(null)
-const started = ref(skipPairing) // il telefono ha premuto INIZIA
+const mode = ref('entry') // entry | intro | listen | blow | closing
+const levelOn = ref(false) // Livello 01 iniziato: badge e barra
 const paneHost = ref(null)
-const text = ref('')
-const isTitle = ref(false)
 const blown = ref(false) // c'e' gia' stato almeno un soffio
 const peer = props.net.peer
 const everPaired = ref(false) // per distinguere "in attesa" da "telefono disconnesso"
@@ -62,10 +62,7 @@ let skipping = false // debug: salto diretto allo stadio 2
 let handedOff = false
 let lastMicAt = 0
 
-// stato dei testi: idle | in | show | out
-let tState = 'idle'
-let tTime = 0
-let shown = -1
+let runToken = 0 // cambia quando una sequenza di voci viene annullata (debug, smontaggio)
 
 let scene = null
 let fogLayer = null
@@ -94,7 +91,8 @@ function sendProgress(force = false) {
 
 // Allinea il telefono allo stato corrente (nuovo telefono o riconnessione)
 function sendState() {
-  if (!started.value) {
+  const m = mode.value
+  if (m === 'entry') {
     props.net.send({ t: 'phase', phase: 'ingresso' })
     return
   }
@@ -102,62 +100,39 @@ function sendState() {
     props.net.send({ t: 'phase', phase: 'fine-stadio1' })
     props.net.send({ t: 'hint', text: 'Non serve più soffiare. Guarda lo schermo' })
   } else {
-    props.net.send({ t: 'phase', phase: 'stadio1' })
-    props.net.send({ t: 'hint', text: 'Soffia per andare avanti' })
+    props.net.send({ t: 'phase', phase: m === 'intro' ? 'intro' : 'stadio1' })
+    props.net.send({ t: 'hint', text: m === 'blow' ? 'Soffia nel microfono' : 'Ascolta…' })
   }
   sendProgress(true)
 }
 watch(peer, (v) => v && sendState())
 
-// --- Testi: guidati dal progresso ---
-function setText(i) {
-  shown = i
-  text.value = STAGES[i]
-  isTitle.value = i === 0
+// --- Sequenza delle voci ---
+// Ogni passo aspetta la fine della clip (true) o la sua interruzione (false: la sequenza si ferma).
+async function runIntro() {
+  const tok = ++runToken
+  mode.value = 'intro'
+  sendState()
+  if (!(await props.voice.play('intro')) || tok !== runToken || unmounted) return
+  levelOn.value = true
+  runLevel1(tok)
 }
 
-function updateText(dt) {
-  const fadeIn = reduce ? 0.2 : timing.fadeIn
-  const fadeOut = reduce ? 0.2 : timing.fadeOut
-  let want = progress > 0 ? Math.min(LAST, Math.floor(progress * STAGES.length)) : -1
-  if (ended) want = skipping || endTimer >= timing.endHold ? -1 : LAST
+async function runLevel1(tok = ++runToken) {
+  mode.value = 'listen'
+  sendState()
+  if (!(await props.voice.play('livello1-a')) || tok !== runToken || unmounted) return
+  mode.value = 'blow'
+  sendState()
+}
 
-  let op = 0
-  if (tState === 'idle') {
-    if (want >= 0) {
-      setText(want)
-      tState = 'in'
-      tTime = 0
-    }
-  } else if (tState === 'in') {
-    tTime += dt
-    op = smooth(tTime / fadeIn)
-    if (tTime >= fadeIn) tState = 'show'
-  } else if (tState === 'show') {
-    op = 1
-    if (want !== shown) {
-      tState = 'out'
-      tTime = 0
-    }
-  } else {
-    tTime += dt
-    op = 1 - smooth(tTime / fadeOut)
-    if (tTime >= fadeOut) {
-      op = 0
-      if (want >= 0) {
-        setText(want)
-        tState = 'in'
-        tTime = 0
-      } else {
-        tState = 'idle'
-        shown = -1
-      }
-    }
-  }
-  if (slide.value) {
-    slide.value.style.opacity = String(op)
-    slide.value.style.transform = reduce ? '' : `translateY(${((1 - op) * 10).toFixed(2)}px)`
-  }
+async function runOutro() {
+  const tok = ++runToken
+  mode.value = 'closing'
+  sendState()
+  await props.voice.play('livello1-b')
+  if (tok !== runToken || unmounted) return
+  finish()
 }
 
 // --- Fine e ripartenza ---
@@ -170,26 +145,27 @@ function finish(silent = false) {
 
 // Debug: salta subito alla transizione verso lo stadio 2
 function skipToStage2() {
+  runToken++
+  props.voice.stop()
   if (!ended) {
     progress = 1
+    mode.value = 'closing'
     finish(true)
   }
   skipping = true
 }
 
 function restart() {
+  props.voice.stop()
   progress = 0
   ended = false
   endTimer = 0
-  tState = 'idle'
-  shown = -1
   veilK = 0.5
   denseT = 0
   skipping = false
-  text.value = ''
   blown.value = false
-  if (slide.value) slide.value.style.opacity = '0'
-  sendState()
+  levelOn.value = true
+  runLevel1()
 }
 
 // --- Ciclo principale ---
@@ -205,17 +181,17 @@ function frame(now) {
   // poi sale fino al massimo poco sopra la soglia
   const range = Math.max(0.05, (1 - params.threshold) * 0.4)
   const over = mic - params.threshold
-  const s = ended || !started.value ? 0 : held ? 1 : over > 0 ? Math.min(1, 0.5 + (0.5 * over) / range) : 0
+  // il soffio conta solo in modalita' 'blow'; mentre suona 'livello1-b' la nebbia resta aperta
+  const blowing = mode.value === 'blow' && !ended
+  const s = ended ? 0 : mode.value === 'closing' ? 0.9 : !blowing ? 0 : held ? 1 : over > 0 ? Math.min(1, 0.5 + (0.5 * over) / range) : 0
 
   // avanzamento cumulativo: non scende mai
-  if (s > 0) {
+  if (blowing && s > 0) {
     progress = Math.min(1, progress + (s * dt) / Math.max(1, params.totalSeconds))
     if (!blown.value) blown.value = true
   }
   if (ended) endTimer += dt
-
-  updateText(dt)
-  if (!ended && progress >= 1 && tState === 'show' && shown === LAST) finish()
+  if (blowing && progress >= 1) runOutro()
 
   scene?.update(dt, now / 1000, progress, params.stopAt)
   fogLayer?.update(dt, now / 1000, s, ended)
@@ -228,7 +204,7 @@ function frame(now) {
   // passaggio allo stadio 2: testo sparito, nebbia piena da ~2 s
   if (ended && !handedOff) {
     if (veilK > 0.99 && clear < 0.01) denseT += dt
-    const textGone = tState === 'idle' && (skipping || endTimer >= timing.endHold)
+    const textGone = skipping || endTimer >= END_HOLD
     if (textGone && denseT >= (skipping ? 0.2 : tuning2.handoffDelay)) {
       handedOff = true
       emit('done', { stopAt: params.stopAt })
@@ -259,9 +235,10 @@ async function setupPane() {
   blow.element.style.touchAction = 'none'
   blow.element.addEventListener('pointerdown', () => {
     held = true
-    started.value = true
+    if (mode.value === 'entry') runIntro()
   })
   pane.addButton({ title: 'Salta alla fine' }).on('click', () => (progress = 1))
+  props.voice.addToPane(pane)
   pane.addButton({ title: 'Ricomincia stadio' }).on('click', restart)
   const f2 = pane.addFolder({ title: 'Stadio 2' })
   f2.addButton({ title: 'Vai al secondo stadio' }).on('click', skipToStage2)
@@ -276,8 +253,8 @@ onMounted(() => {
   scene = createAulaScene(aulaEl.value, { reduceMotion: reduce })
   fogLayer = createFogLayer(fogEl.value, params)
   offInizia = props.net.on('inizia', () => {
-    started.value = true
-    sendState() // anche se era gia' partito (telefono ricaricato): riallinea il telefono
+    if (mode.value === 'entry') runIntro()
+    else sendState() // era gia' partito (telefono ricaricato): riallinea il telefono
   })
   offMic = props.net.on('mic', (m) => {
     const v = Number(m.level)
@@ -289,6 +266,10 @@ onMounted(() => {
   last = performance.now()
   raf = requestAnimationFrame(frame)
   if (debug) setupPane()
+  if (skipPairing) {
+    levelOn.value = true
+    runLevel1()
+  }
 })
 
 onBeforeUnmount(() => {
@@ -315,21 +296,22 @@ onBeforeUnmount(() => {
     <div ref="fogEl" class="layer"></div>
 
     <!-- FASE 02: badge del livello e barra di avanzamento verticale (cumulativa) sul bordo sinistro -->
-    <template v-if="started">
+    <template v-if="levelOn">
       <LevelBadge tone="light">Livello 01 · Superficie</LevelBadge>
       <div class="vbar" aria-hidden="true"><i ref="barEl"></i></div>
     </template>
 
-    <div class="center">
-      <div ref="slide" class="slide" :class="{ title: isTitle }" aria-live="polite">
-        <p>{{ text }}</p>
-      </div>
-    </div>
-
     <!-- FASE 01: logo, QR e "Scansiona per entrare"; a telefono collegato "Premi INIZIA". Dopo: QR solo se il telefono si scollega -->
-    <PairCard v-if="!started && !skipPairing" entry :code="code" :connected="peer" :ever-paired="everPaired" />
+    <PairCard
+      v-if="(mode === 'entry' || mode === 'intro') && !skipPairing"
+      entry
+      :quiet="mode === 'intro'"
+      :code="code"
+      :connected="peer"
+      :ever-paired="everPaired"
+    />
     <PairCard v-else-if="!peer && !skipPairing" :code="code" :ever-paired="everPaired" />
-    <p v-else-if="!blown" class="hint">Soffia nel microfono</p>
+    <p v-else-if="mode === 'blow' && !blown" class="hint">Soffia nel microfono</p>
 
     <div v-if="debug" ref="paneHost" class="pane"></div>
   </div>
@@ -351,48 +333,7 @@ onBeforeUnmount(() => {
   opacity: 0.5;
   pointer-events: none;
 }
-.center {
-  position: absolute;
-  inset: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 24px;
-  pointer-events: none;
-}
-.slide {
-  position: relative;
-  max-width: 38rem;
-  opacity: 0;
-  text-align: center;
-  will-change: opacity, transform;
-}
-/* frammenti di testo in un riquadro al centro */
-.slide p {
-  margin: 0;
-  padding: 1.6rem 2.2rem;
-  background: rgba(14, 10, 7, 0.58);
-  border: 1px solid rgba(247, 240, 228, 0.35);
-  border-radius: 6px;
-  font-family: var(--font-serif);
-  font-size: clamp(1.15rem, 2.1vw, 1.7rem);
-  line-height: 1.6;
-  letter-spacing: 0.01em;
-  color: #f7f0e4;
-  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.7), 0 0 24px rgba(0, 0, 0, 0.55);
-}
-/* "Benvenuto": titolo grande */
-.slide.title {
-  max-width: 60rem;
-}
-.slide.title p {
-  padding: 0;
-  background: none;
-  border: 0;
-  font-size: clamp(2.6rem, 8vw, 6rem);
-  line-height: 1.15;
-  letter-spacing: 0.04em;
-}
+
 .vbar {
   position: absolute;
   left: 28px;
