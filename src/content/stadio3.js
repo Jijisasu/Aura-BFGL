@@ -29,7 +29,48 @@ export const suore = [
   // opzionale per ogni suora: model: '/models/altra-suora.glb' (altrimenti vale tuning.model.url)
 ]
 
+// Santa Chiara: la quarta e ultima figura. Sta sul palco, al centro; non si trova con la torcia: compare quando la
+// camera le si avvicina (alla fine della ricerca delle suore). `position` = punto dei PIEDI (coordinate dell'aula segnaposto).
+// Segnaposto: come la suora ma piu' alta (scale), veste avorio, aureola e luce calda. Modello opzionale: /models/santa-chiara.glb
+// (stesse convenzioni di suora.glb: piedi nell'origine, rivolta verso +Z, alta ~1,7 m prima della scala `scale`).
+export const santaChiara = {
+  name: 'Santa Chiara',
+  position: [0, 0.9, -16.5],
+  caption:
+    'Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore. Ut enim ad minim veniam, quis nostrud exercitation ullamco laboris nisi ut aliquip.',
+  scale: 1.15, // rispetto alla suora
+  color: 0xe9e0cc, // veste avorio
+  glowColor: 0xffd9a0,
+  glowIntensity: 0.55, // emissivo a glow = 1
+  haloColor: 0xffd98a,
+  haloRadius: 0.27, // m, prima della scala
+  lightColor: 0xffc880,
+  lightIntensity: 5, // PointLight a glow = 1
+  lightDistance: 14,
+  captionScale: 1.25, // didascalia piu' grande di quelle delle suore
+  model: {
+    url: '/models/santa-chiara.glb',
+    transform: { scale: 1, x: 0, y: 0, z: 0, rotY: 0 },
+  },
+}
+
 export const tuning = {
+  // fine della ricerca delle suore: si passa a Santa Chiara quando
+  //  - le hai trovate tutte, oppure
+  //  - ne hai trovata almeno 1 e sono passati minWaitSeconds dall'inizio dello stadio, oppure
+  //  - sono passati maxWaitSeconds (anche senza nessuna).
+  // Se una didascalia e' ancora in scrittura si aspetta che finisca (al massimo captionWaitMax secondi).
+  minWaitSeconds: 45,
+  maxWaitSeconds: 90,
+  captionWaitMax: 6,
+  // poi: ricentra la camera (recenterSeconds), avanza lungo il corridoio (approachSeconds; percorso in
+  // aula/config.js variants[3].approach) mentre la torcia si spegne (flashlightFadeSeconds)
+  recenterSeconds: 2,
+  approachSeconds: 8,
+  flashlightFadeSeconds: 3,
+  arrivalDelay: 0.6, // pausa all'arrivo prima della didascalia di Santa Chiara
+  debugStartDelay: 2.8, // ?debug&stadio=4: attesa (la stanza appare dal nero) prima di avviare l'avvicinamento
+
   // rivelazione: tempo (s) con il fascio sulla suora; fuori dal fascio il contatore scende di focusDecay s al secondo
   revealSeconds: 1.5,
   beamAngleDeg: 14, // semi-apertura del fascio (gradi): vale per la luce e per il riconoscimento

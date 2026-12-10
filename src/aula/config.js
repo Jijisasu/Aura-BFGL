@@ -53,6 +53,12 @@ export const aulaConfig = {
       modelUrl: '/models/aula3.glb',
       modelTransform: { scale: 1, x: 0, y: 0, z: 0, rotY: 0 },
       camera: { placeholder: null, model: null },
+      // Avvicinamento a Santa Chiara (fine stadio 3): punto d'arrivo dell'occhio (m), in linea retta dalla posa
+      // della camera (lungo il corridoio centrale); la camera guarda verso il palco. Regola `model` per aula3.glb.
+      approach: {
+        placeholder: { x: 0, y: 1.9, z: -7.5 },
+        model: { x: 0, y: 1.7, z: -7.5 },
+      },
     },
   },
 

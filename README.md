@@ -36,9 +36,12 @@ Continua **nella stessa scena** della terza stanza (nessun ricaricamento): `Stad
 2. **Torcia**: una `SpotLight` calda attaccata alla camera (angolo = `beamAngleDeg`, penombra morbida, caduta con la distanza), piu' una vignettatura al centro dello schermo. La luce di luna resta bassissima.
 3. **Le 3 suore** (`src/content/stadio3.js`, `suore`): una tra i sedili a sinistra (serve girarsi di ~95 gradi), una vicino alla parete di destra (~55), una sul palco in fondo. Segnaposto: sagoma scura con tunica, spalle, velo svasato e mani (`src/aula/suora.js`).
 4. **Rivelazione**: a ogni frame si calcola l'angolo tra la direzione della camera e la suora. Dentro il fascio il contatore sale, fuori scende (`focusDecay`). A `revealSeconds` (1,5 s) la suora e' rivelata: bagliore caldo che sfuma in 0,6 s (poi resta un bagliore basso) e **didascalia accanto a lei**, proiettata sullo schermo a ogni frame (tenuta dentro i bordi, nascosta se e' dietro la camera), con effetto macchina da scrivere (`typeSpeed`). Dopo la scrittura resta `captionHold` secondi, poi sfuma se il fascio si e' spostato. Una didascalia alla volta (le altre vanno in coda).
-5. **Fine**: trovate tutte e 3 il display invia `phase: fine-stadio3`, il testo "Le hai trovate tutte" e una vibrazione. La scena resta interattiva.
+5. **Fine della ricerca** (valori in `tuning` di `src/content/stadio3.js`): si passa a Santa Chiara quando (a) le 3 suore sono trovate, oppure (b) ne e' stata trovata almeno 1 e sono passati 45 s dall'inizio dello stadio (`minWaitSeconds`), oppure (c) sono passati 90 s anche senza nessuna (`maxWaitSeconds`). Se una didascalia di suora e' ancora in scrittura si aspetta che finisca (al massimo `captionWaitMax`, 6 s). Poi il display smette di ascoltare `look` e invia al telefono `phase: santa-chiara`, il testo "Guarda lo schermo" e una vibrazione `[80,40,80]` (la fase `fine-stadio3` non esiste piu').
+6. **Santa Chiara** (la 4a e ultima figura, `santaChiara` in `stadio3.js`): sta al centro del palco, e' presente ma nascosta durante la ricerca e **non si rivela con la torcia**. Sequenza: la camera si **ricentra** verso il palco (2 s, ease-in-out, via piu' breve) -> **avanza in linea retta lungo il corridoio centrale** (`approachSeconds`, 8 s, ease-in-out, con il lieve dondolio) fino al punto `variants[3].approach` di `src/aula/config.js` (`placeholder` o `model`, punto d'arrivo dell'occhio), con lo sguardo che sale piano verso il suo volto. Durante i primi 3 s (`flashlightFadeSeconds`) la torcia e la vignettatura si spengono; luce calda (PointLight), bagliore emissivo e aureola (anello luminoso dietro la testa) crescono da 0 a 1 lungo l'avvicinamento, quindi lei emerge dal buio. All'arrivo compare la sua **didascalia** (`santaChiara.caption`, macchina da scrivere, piu' grande di quelle delle suore, centrata sotto di lei). Dopo non succede altro: la scena resta in rendering normale.
+   Segnaposto: come la suora ma piu' alta (x1,15), veste e velo avorio (`src/aula/santaChiara.js`). Se esiste `public/models/santa-chiara.glb` (stessa validazione di `suora.glb`: piedi nell'origine, rivolta verso +Z, ~1,7 m prima della scala; trasformazione in `santaChiara.model.transform`) sostituisce la sagoma; aureola e luce restano.
+7. **Ricollegamento**: se il telefono si riconnette, il display rinvia fase (`stadio3` o `santa-chiara`), testo e numero di suore trovate.
 
-Sul telefono: testo "Illumina le suore", 3 pallini (`found`) e il pulsante **Tocca per usare il movimento**. Al tocco (su iOS si chiede il permesso dentro il gesto, `DeviceOrientationEvent.requestPermission`) si ascolta `deviceorientation`; il pulsante **Ricentra** prende la direzione attuale come nuovo "avanti". Se non arrivano eventi entro 1,5 s, o il permesso e' negato, si passa al **trascinamento** sullo schermo (0,005 rad/px; trascinare a destra = guardare a destra).
+Sul telefono: in fase `stadio3` testo "Illumina le suore", 3 pallini (`found`) e il pulsante **Tocca per usare il movimento**. Al tocco (su iOS si chiede il permesso dentro il gesto, `DeviceOrientationEvent.requestPermission`) si ascolta `deviceorientation`; il pulsante **Ricentra** prende la direzione attuale come nuovo "avanti". Se non arrivano eventi entro 1,5 s, o il permesso e' negato, si passa al **trascinamento** sullo schermo (0,005 rad/px; trascinare a destra = guardare a destra). In fase `santa-chiara` il telefono smette di ascoltare `deviceorientation`, nasconde sguardo e Ricentra e mostra solo "Guarda lo schermo".
 
 ### Giroscopio: note
 
@@ -50,6 +53,7 @@ Sul telefono: testo "Illumina le suore", 3 pallini (`found`) e il pulsante **Toc
 ### File dello stadio 3
 
 - `src/content/stadio3.js`: `suore` (id, `position` dei piedi in coordinate dell'aula segnaposto, `caption`, `name`, `model` opzionale) e `tuning` (tempo di rivelazione, angolo del fascio, velocita' di scrittura, pausa didascalia, sensibilita', torcia, bagliore).
+- `public/models/santa-chiara.glb` (opzionale): vedi sopra (Santa Chiara).
 - `public/models/suora.glb` (opzionale): sostituisce la sagoma segnaposto di tutte le suore (stessa validazione del .glb dell'aula; se manca o non e' valido resta il segnaposto). Convenzioni: piedi nell'origine, rivolta verso +Z, alta circa 1,7 m; scala/posizione in `tuning.model.transform`. Per usare un modello diverso per una suora: `model: '/models/altra.glb'` nella sua voce. Il bagliore agisce sull'emissivo dei materiali (cloni, quindi il modello originale non cambia).
 
 Sul telefono (`PhoneView.vue`), in fase `stadio2` c'e' un'area grande per lo swipe (pointer events, `touch-action: none`): durante il movimento invia `drag` (max ~30/s) e al rilascio `swipe`. Se il telefono si riconnette, il display rinvia fase, testo e numero di scomparti visti.
@@ -89,7 +93,7 @@ JSON `{ "t": "tipo", ... }`. Il server inoltra al ruolo opposto qualunque messag
 | `seen` | display -> telefono | `{count}` 0..3 scomparti visti (pallini sul telefono) |
 | `look` | telefono -> display | stadio 3: `{yaw, pitch}` radianti relativi alla vista iniziale (yaw + = sinistra, pitch + = su), ~30/s solo se cambia |
 | `found` | display -> telefono | stadio 3: `{count}` 0..3 suore trovate (pallini) |
-| `phase` (stadio 3) | display -> telefono | `stadio3` (si cercano le suore), `fine-stadio3` (trovate tutte) |
+| `phase` (stadio 3) | display -> telefono | `stadio3` (si cercano le suore), `santa-chiara` (fine ricerca: niente piu' sguardo, "Guarda lo schermo") |
 | `speed` | display -> telefono | `{value}` 0..1 velocita' del cilindro rispetto alla soglia (fase B), ~10/s |
 
 ## Aula Magna
@@ -113,7 +117,7 @@ Per provare il microfono vero da telefono serve HTTPS (es. dopo il deploy, o un 
 
 ## Telefono finto da terminale
 
-`scripts/telefono-finto.mjs` simula il telefono senza telefono vero (Node 24, WebSocket globale): `node scripts/telefono-finto.mjs localhost:8787 CODICE` (oppure `wss://mio-worker.workers.dev CODICE`). Stadio 1: soffia (`mic` 0,8, 20/s). Stadio 2 fase A: uno swipe lento ogni 4 s finche' i 3 scomparti sono visti. Fase B: dito frenetico (colpi di 250 ms con `drag` dx=35 a 30/s, rilascio `swipe` v 2,5, pausa 80 ms). Stadio 3: spazza lo sguardo (`look`, yaw da -pi a +pi e ritorno a 0,25 rad/s, pitch -0,1, 30/s: il fascio resta ~1,9 s su ogni suora). Stampa i messaggi con il tempo, esce con 0 alla fase `fine-stadio3`, con 1 dopo 240 s.
+`scripts/telefono-finto.mjs` simula il telefono senza telefono vero (Node 24, WebSocket globale): `node scripts/telefono-finto.mjs localhost:8787 CODICE` (oppure `wss://mio-worker.workers.dev CODICE`). Stadio 1: soffia (`mic` 0,8, 20/s). Stadio 2 fase A: uno swipe lento ogni 4 s finche' i 3 scomparti sono visti. Fase B: dito frenetico (colpi di 250 ms con `drag` dx=35 a 30/s, rilascio `swipe` v 2,5, pausa 80 ms). Stadio 3: spazza lo sguardo (`look`, yaw da -pi a +pi e ritorno a 0,25 rad/s, pitch -0,1, 30/s: il fascio resta ~1,9 s su ogni suora). Stampa i messaggi con il tempo, esce con 0 quando e' arrivata la fase `santa-chiara` e sono passati altri 12 s (l'avvicinamento), con 1 dopo 260 s. Terzo argomento opzionale `--una`: nello stadio 3 spazza solo finche' ha trovato almeno 1 suora, poi resta fermo guardando il pavimento (yaw 0, pitch -1,2), cosi' scatta la regola dei 45 s; senza, trova tutte le suore.
 
 ## Parametro `?debug`
 
@@ -122,6 +126,7 @@ Per provare il microfono vero da telefono serve HTTPS (es. dopo il deploy, o un 
 - Display, cartella **Stadio 2** (nel pannello dello stadio 1): pulsante **Vai al secondo stadio** (salta alla transizione con la nebbia fitta). `?debug&stadio=2` parte direttamente dallo stadio 2.
 - Display nello stadio 2: cartella **Stadio 2** con attrito, guadagno swipe, soglia velocita', velocita' di scurimento/schiarimento, **salita/discesa notte**, letture di velocita'/**Notte**/visti e i pulsanti **Salta alla fase B** e **Salta alla notte** (porta la notte a 1 e fa il cambio di stanza). `?debug&stadio=3` parte direttamente dalla terza stanza, di notte, con lo stadio 3 attivo (fase telefono `stadio3`). Le frecce **sinistra/destra** simulano gli swipe (ogni pressione aggiunge velocita', tenendole premute si ripete).
 - Display nello stadio 3: cartella **Stadio 3** con sensibilita', angolo del fascio, intensita' della torcia, tempo di rivelazione, lettura **Trovate** e pulsante **Rivela tutte**. Il mouse (tasto premuto e trascinamento) gira lo sguardo.
+- Display nello stadio 3: oltre a quanto sopra, **Attesa minima** (45 s), **Attesa massima** (90 s), **Durata avvicinamento** (8 s), lettura **Fase** e pulsante **Vai a Santa Chiara** (fine ricerca subito, senza aspettare). `?debug&stadio=4` parte direttamente dall'avvicinamento (terza stanza di notte, ricerca saltata; parte dopo ~3 s, il tempo che la stanza appaia dal nero).
 - Telefono nello stadio 3: pulsante **Usa trascinamento** (sguardo col dito/mouse anche se c'e' il giroscopio).
 - Telefono: slider "livello finto" e pulsante "Avvia senza microfono"; nello stadio 2 i pulsanti **◀ swipe / swipe ▶** per provare col mouse.
 
@@ -137,7 +142,7 @@ Per provare il microfono vero da telefono serve HTTPS (es. dopo il deploy, o un 
 - `src/App.vue`: routing (`/`, `/c`, `/c/CODICE`).
 - `src/components/DisplayView.vue`: stanza, connessione e macchina a stati degli stadi (1 -> 2; lo stadio 3 e' dentro `Stadio2.vue`, che lo monta).
 - `src/components/Stadio2.vue`: stadio 2 sul display (seconda aula, nebbia che si dirada, cilindro, fisica, fasi A/B, didascalie, notte e terza stanza). `PairCard.vue`: QR e codice.
-- `src/components/Stadio3.vue`: stadio 3 (suore, torcia, sguardo, rivelazione, didascalie). `src/aula/suora.js`: suora segnaposto. `src/orientation.js`: giroscopio -> yaw/pitch. `src/content/stadio3.js`: suore e parametri.
+- `src/components/Stadio3.vue`: stadio 3 (suore, torcia, sguardo, rivelazione, didascalie, fine ricerca, avvicinamento a Santa Chiara). `src/aula/suora.js`, `src/aula/santaChiara.js`: suora e Santa Chiara segnaposto. `src/orientation.js`: giroscopio -> yaw/pitch. `src/content/stadio3.js`: suore e parametri.
 - `src/aula/drum.js`: cilindro segnaposto. `src/content/stadio2.js`: didascalie e parametri dello stadio 2.
 - `src/components/Stadio1.vue`: tutto lo stadio 1 sul display (aula, nebbia, progresso, testi, QR, pannello debug, messaggi al telefono).
 - `src/components/PhoneView.vue`, `PhoneCode.vue`: controller e inserimento codice.

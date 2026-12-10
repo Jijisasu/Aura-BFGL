@@ -14,12 +14,13 @@ const started = ref(false)
 const starting = ref(false)
 const error = ref('')
 const hint = ref('Soffia per andare avanti')
-// stadio1 | fine-stadio1 | stadio2-attesa | stadio2 | stadio3 | fine-stadio3
+// stadio1 | fine-stadio1 | stadio2-attesa | stadio2 | stadio3 | santa-chiara
 const phase = ref('stadio1')
 const seen = ref(0) // stadio 2: scomparti visti 0..3
 const speed = ref(0) // stadio 2, fase B: velocita' 0..1
 const waiting = computed(() => ['fine-stadio1', 'stadio2-attesa'].includes(phase.value))
-const inStage3 = computed(() => phase.value === 'stadio3' || phase.value === 'fine-stadio3')
+const inStage3 = computed(() => phase.value === 'stadio3')
+const inSanta = computed(() => phase.value === 'santa-chiara')
 const found = ref(0) // stadio 3: suore trovate 0..3
 const inStage2 = computed(() => phase.value.includes('stadio2'))
 const progress = ref(0) // avanzamento 0..1 inviato dal display
@@ -107,7 +108,13 @@ net.on('speed', (m) => {
 })
 net.on('phase', (m) => {
   phase.value = m.phase
-  if (m.phase === 'fine-stadio1' || m.phase === 'stadio3' || m.phase.includes('stadio2')) stopAll()
+  if (m.phase === 'santa-chiara') {
+    // fine della ricerca: niente piu' sguardo (giroscopio spento), si guarda lo schermo
+    stopAll()
+    stopGyro()
+    lookTouching.value = false
+    lookPtr = null
+  } else if (m.phase === 'fine-stadio1' || m.phase === 'stadio3' || m.phase.includes('stadio2')) stopAll()
   else if (m.phase === 'stadio1' && started.value && !timer) {
     // lo stadio e' ripartito: il microfono vero chiede un nuovo tocco, quello finto riparte da solo
     if (fake) startSending()
@@ -312,7 +319,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <main class="phone" :class="{ s2: (inStage2 && !waiting) || inStage3 }">
+  <main class="phone" :class="{ s2: (inStage2 && !waiting) || inStage3 || inSanta }">
     <div class="status" :class="{ ok: conn.ok }">
       <span class="dot"></span>{{ conn.text }}
     </div>
@@ -320,6 +327,10 @@ onBeforeUnmount(() => {
     <div v-if="phase === 'stadio1'" class="progress" aria-hidden="true"><i :style="{ width: progress * 100 + '%' }"></i></div>
 
     <template v-if="waiting">
+      <p class="big">{{ hint }}</p>
+    </template>
+
+    <template v-else-if="inSanta">
       <p class="big">{{ hint }}</p>
     </template>
 

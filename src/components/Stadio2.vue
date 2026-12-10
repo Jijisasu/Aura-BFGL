@@ -15,8 +15,8 @@ import { captions, tuning } from '../content/stadio2.js'
 //   Fase A "scopri": ogni scomparto va tenuto fermo davanti alla camera per ~1 s. Visti tutti e 3 -> fase B.
 //   Fase B "piu' veloce": girando veloce a lungo scende la notte (le luci della stanza si spengono, tutto vira al blu);
 //   a notte piena: un secondo di buio, poi la stanza e il cilindro vengono sostituiti dalla terza stanza, di notte.
-// ?debug&stadio=3 parte direttamente dalla terza stanza.
-const props = defineProps({ net: Object, code: String, stopAt: Number, direct3: Boolean })
+// ?debug&stadio=3 parte direttamente dalla terza stanza; ?debug&stadio=4 anche, ma salta la ricerca (avvicinamento a Santa Chiara).
+const props = defineProps({ net: Object, code: String, stopAt: Number, direct3: Boolean, direct4: Boolean })
 
 const query = new URLSearchParams(location.search)
 const debug = query.has('debug')
@@ -550,7 +550,7 @@ onBeforeUnmount(() => {
     </div>
 
     <div ref="vignetteEl" class="layer vignette"></div>
-    <Stadio3 v-if="stage3 && sceneRef" :net="net" :scene="sceneRef" :pane="paneRef" />
+    <Stadio3 v-if="stage3 && sceneRef" :net="net" :scene="sceneRef" :pane="paneRef" :direct4="direct4" />
     <div ref="blackEl" class="layer black"></div>
 
     <PairCard v-if="!peer && !skipPairing && !finita" :code="code" :ever-paired="everPaired" />
