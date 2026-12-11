@@ -4,7 +4,8 @@ import PairCard from './PairCard.vue'
 import LevelBadge from './LevelBadge.vue'
 import { createAulaScene } from '../aula/scene.js'
 import { aulaConfig } from '../aula/config.js'
-import { createFogLayer } from '../fogLayer.js'
+import { createFogLayer, fogDefaults } from '../fogLayer.js'
+import FloatingLines from './FloatingLines.vue'
 import { tuning as tuning2 } from '../content/stadio2.js'
 import { buildSegments } from '../content/stadio1.js'
 
@@ -51,10 +52,9 @@ const params = {
   force: 1.0,
   totalSeconds: 5, // secondi di soffio pieno per svelare l'ingresso: poi non serve piu' soffiare
   revealAt: 0.12, // progresso (camera) raggiunto con il soffio; il resto avanza da solo con la narrazione
-  returnSpeed: 0.4, // velocita' con cui la nebbia si richiude
   stopAt: aulaConfig.stopFraction, // punto di arresto della camera sul percorso
-  count: 320,
-  opacity: 0.35,
+  ...fogDefaults, // count, opacity (nebbia piu' fitta), residual (nebbia che resta e si muove dopo il soffio), force, returnSpeed
+  veil: 0.6, // opacita' del velo sotto la nebbia a nebbia chiusa (sale a 1 a fine stadio)
 }
 const readout = { level: 0, progress: 0 }
 
@@ -67,7 +67,7 @@ let ended = false
 let endTimer = 0
 let held = false // soffio simulato col pulsante di debug
 let micLevel = 0
-let veilK = 0.5 // opacita' massima del velo (sale a 1 a fine stadio)
+let veilK = params.veil // opacita' massima del velo (sale a 1 a fine stadio)
 let denseT = 0 // da quanti secondi la nebbia e' completamente fitta
 let skipping = false // debug: salto diretto allo stadio 2
 let handedOff = false
@@ -91,6 +91,9 @@ const smooth = (x) => {
   return x * x * (3 - 2 * x)
 }
 
+// suggerimento al telefono quando il soffio non serve piu' (il telefono passa a "guarda lo schermo"; il telefono finto soffia solo con 'Soffia…')
+const HINT_STOP = 'Non soffiare più. Guarda lo schermo'
+
 // --- Messaggi al telefono ---
 function sendProgress(force = false) {
   const now = performance.now()
@@ -109,10 +112,10 @@ function sendState() {
   }
   if (ended) {
     props.net.send({ t: 'phase', phase: 'fine-stadio1' })
-    props.net.send({ t: 'hint', text: 'Non serve più soffiare. Guarda lo schermo' })
+    props.net.send({ t: 'hint', text: HINT_STOP })
   } else {
     props.net.send({ t: 'phase', phase: m === 'intro' ? 'intro' : 'stadio1' })
-    props.net.send({ t: 'hint', text: m === 'blow' && !auto ? 'Soffia nel microfono' : m === 'blow' ? 'Non serve più soffiare. Ascolta…' : 'Ascolta…' })
+    props.net.send({ t: 'hint', text: m === 'blow' && !auto ? 'Soffia nel microfono' : m === 'blow' ? HINT_STOP : 'Ascolta…' })
   }
   sendProgress(true)
 }
@@ -179,7 +182,7 @@ function restart() {
   autoT = 0
   ended = false
   endTimer = 0
-  veilK = 0.5
+  veilK = params.veil
   denseT = 0
   skipping = false
   blown.value = false
@@ -230,10 +233,12 @@ function frame(now) {
   }
 
   scene?.update(dt, now / 1000, progress, params.stopAt)
-  fogLayer?.update(dt, now / 1000, s, ended)
+  // il soffio apre la nebbia in modo progressivo: i primi secondi la spostano poco, poi sempre di piu' (blowP 0..1 = 5 s di soffio)
+  const sFog = s * (0.3 + 0.7 * blowP)
+  fogLayer?.update(dt, now / 1000, sFog, ended, auto && !ended)
   // velo sotto la nebbia: garantisce una copertura piena quando la nebbia e' chiusa
   // a fine stadio il velo sale fino a coprire del tutto (cosi' il cambio stanza non si vede)
-  veilK += ((ended ? 1 : 0.5) - veilK) * (1 - Math.exp(-(skipping ? 8 : 2) * dt))
+  veilK += ((ended ? 1 : params.veil) - veilK) * (1 - Math.exp(-(skipping ? 8 : 2) * dt))
   const clear = fogLayer?.clear ?? 0
   if (veil.value) veil.value.style.opacity = String(veilK * (1 - clear))
 
@@ -270,8 +275,11 @@ async function setupPane() {
   pane.addBinding(cm.start, 'z', { label: 'Partenza z (m)', min: -9.4, max: 6, step: 0.1 })
   pane.addBinding(cm.end, 'z', { label: 'Arrivo z (m, a stop=1)', min: -4, max: 7.5, step: 0.1 })
   pane.addBinding(cm.start, 'y', { label: 'Quota occhio (m)', min: 1, max: 3, step: 0.05 }).on('change', (e) => (cm.end.y = e.value))
-  pane.addBinding(params, 'count', { label: 'Densita nebbia', min: 40, max: 420, step: 5 })
-  pane.addBinding(params, 'opacity', { label: 'Opacita nebbia', min: 0.05, max: 0.6, step: 0.01 })
+  pane.addBinding(params, 'count', { label: 'Densita nebbia', min: 40, max: 560, step: 5 })
+  pane.addBinding(params, 'opacity', { label: 'Opacita nebbia', min: 0.05, max: 0.9, step: 0.01 })
+  pane.addBinding(params, 'veil', { label: 'Velo sotto la nebbia', min: 0, max: 1, step: 0.01 })
+  pane.addBinding(params, 'residual', { label: 'Nebbia residua', min: 0, max: 0.5, step: 0.01 })
+  scene?.bloom.addToPane(pane)
   pane.addBinding(readout, 'progress', { label: 'Progresso', readonly: true, min: 0, max: 1, format: (v) => v.toFixed(3) })
   pane.addBinding(readout, 'level', { label: 'Livello', readonly: true, view: 'graph', min: 0, max: 1, interval: 100 })
   const blow = pane.addButton({ title: 'Tieni premuto per soffiare' })
@@ -280,7 +288,7 @@ async function setupPane() {
     held = true
     if (mode.value === 'entry') runIntro()
   })
-  pane.addButton({ title: 'Salta alla fine' }).on('click', () => { blowP = 1; progress = Math.max(progress, params.revealAt); auto = true; autoT = 0; autoDur = 1 })
+  pane.addButton({ title: 'Salta alla fine' }).on('click', () => { blown.value = true; blowP = 1; progress = Math.max(progress, params.revealAt); auto = true; autoT = 0; autoDur = 1 })
   props.voice.addToPane(pane)
   pane.addButton({ title: 'Ricomincia stadio' }).on('click', restart)
   const f2 = pane.addFolder({ title: 'Stadio 2' })
@@ -308,7 +316,11 @@ onMounted(() => {
   window.addEventListener('pointercancel', release)
   last = performance.now()
   raf = requestAnimationFrame(frame)
-  if (debug) setupPane()
+  if (debug) {
+    setupPane()
+    // solo ?debug: ganci per le prove da console / script (parametri, scena, nebbia)
+    window.__s1 = { params, scene, get fog() { return fogLayer }, get state() { return { auto, blowP, progress, ended, mode: mode.value } } }
+  }
   if (skipPairing) {
     levelOn.value = true
     runLevel1()
@@ -335,8 +347,10 @@ onBeforeUnmount(() => {
   <div class="stadio">
     <!-- dal basso: aula 3D, velo, nebbia, testi, QR/hint, debug -->
     <div ref="aulaEl" class="layer"></div>
-    <div ref="veil" class="layer veil"></div>
+    <div ref="veil" class="layer veil veil-grain"></div>
     <div ref="fogEl" class="layer"></div>
+    <!-- testi fluttuanti: le righe del narratore (al posto dei sottotitoli in basso) -->
+    <FloatingLines :voice="voice" />
 
     <!-- FASE 02: badge del livello e barra di avanzamento verticale (cumulativa) sul bordo sinistro -->
     <template v-if="levelOn">
@@ -372,8 +386,7 @@ onBeforeUnmount(() => {
   inset: 0;
 }
 .veil {
-  background: rgb(200, 209, 219);
-  opacity: 0.5;
+  opacity: 0.6;
   pointer-events: none;
 }
 

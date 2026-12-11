@@ -55,7 +55,7 @@ void main() {
   // cono: caduta angolare morbida dal centro al bordo (smoothstep al quadrato = picco al centro) e attenuazione con la
   // distanza (legge quadratica smorzata) piu' una chiusura netta alla portata massima
   float cone = smoothstep(uCosOut, uCosIn, c);
-  cone = cone * cone * (1.6 - 0.6 * cone);
+  // (profilo smoothstep puro: pieno al centro, stretta fascia di sfumatura al bordo)
   float fall = (1.0 - smoothstep(uMaxDist * 0.35, uMaxDist, dist)) * (1.0 / (1.0 + 0.012 * dist * dist)) * 1.15;
   float beam = cone * fall;
   float halo = 0.0;

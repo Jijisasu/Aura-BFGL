@@ -1,6 +1,10 @@
 import * as THREE from 'three'
 import { createFog } from './fog.js'
 
+// valori di partenza della nebbia (fitta e granulosa); li usano lo stadio 1 e la transizione dello stadio 2
+// residual = quota di nebbia che resta (e si muove) a nebbia "aperta"
+export const fogDefaults = { force: 1, count: 540, opacity: 0.55, returnSpeed: 0.4, residual: 0.1 }
+
 const CAM_Z = 10
 const FOV = 50
 
@@ -37,9 +41,9 @@ export function createFogLayer(container, params) {
   ro.observe(container)
 
   return {
-    // s: forza del soffio 0..1; closing: richiusura decisa (fine stadio)
-    update(dt, time, s, closing) {
-      fog.update(dt, time, s, params, closing)
+    // s: forza del soffio 0..1; closing: richiusura decisa (fine stadio); hold: nebbia aperta con il solo residuo che si muove
+    update(dt, time, s, closing, hold = false) {
+      fog.update(dt, time, s, params, closing, hold)
       renderer.render(scene, camera)
     },
     // 0 = nebbia piena, 1 = aperta

@@ -44,3 +44,16 @@ button,
 input {
   font-family: inherit;
 }
+
+/* velo di nebbia con grana (stadi 1 e 2): tinta piatta + rumore frattale che cambia posto a scatti */
+.veil-grain {
+  background-color: rgb(200, 209, 219);
+  background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='220' height='220'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2' stitchTiles='stitch'/><feColorMatrix values='0 0 0 0 0.95  0 0 0 0 0.97  0 0 0 0 1  0 0 0 1.9 -0.62'/></filter><rect width='100%25' height='100%25' filter='url(%23n)'/></svg>");
+  animation: veil-grana 0.5s steps(1) infinite;
+}
+@keyframes veil-grana {
+  0% { background-position: 0 0; }
+  25% { background-position: -70px 40px; }
+  50% { background-position: 50px -90px; }
+  75% { background-position: -30px -50px; }
+}

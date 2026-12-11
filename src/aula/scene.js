@@ -2,6 +2,7 @@ import * as THREE from 'three'
 import { loadRoom } from './loadRoom.js'
 import { aulaConfig } from './config.js'
 import { beamUniforms } from './pointsReveal.js'
+import { createBloom } from './bloom.js'
 
 const easeInOutSine = (x) => -(Math.cos(Math.PI * x) - 1) / 2
 const lerp = (a, b, t) => a + (b - a) * t
@@ -39,6 +40,8 @@ export function createAulaScene(container, { reduceMotion = false, variant = 1, 
   if (cfg.fog?.density > 0) scene.fog = new THREE.FogExp2(cfg.fog.color, cfg.fog.density)
   const camera = new THREE.PerspectiveCamera(cfg.fov, 1, 0.1, 200)
 
+  const bloom = createBloom(renderer, scene, camera, cfg.bloom?.[variant])
+
   let path = null
   let f = 0 // posizione attuale sul percorso (0..1), inseguita con smorzamento
   let kind = null
@@ -51,6 +54,7 @@ export function createAulaScene(container, { reduceMotion = false, variant = 1, 
     const w = container.clientWidth || window.innerWidth
     const h = container.clientHeight || window.innerHeight
     renderer.setSize(w, h)
+    bloom.setSize(w, h, renderer.getPixelRatio())
     camera.aspect = w / h
     camera.updateProjectionMatrix()
   }
@@ -81,8 +85,13 @@ export function createAulaScene(container, { reduceMotion = false, variant = 1, 
       scene.fog = null
       renderer.setClearColor(0x000000, 1)
       renderer.toneMappingExposure = 1
+      // i punti escono gia' in valori di schermo (gamma nello shader): l'OutputPass del bloom non deve ritoccarli
+      renderer.toneMapping = THREE.NoToneMapping
+      renderer.outputColorSpace = THREE.LinearSRGBColorSpace
       return
     }
+    renderer.toneMapping = THREE.ACESFilmicToneMapping
+    renderer.outputColorSpace = THREE.SRGBColorSpace
     scene.background = new THREE.Color(L.background)
     renderer.setClearColor(L.background, 1)
     scene.fog = L.fog?.density > 0 ? new THREE.FogExp2(L.fog.color, L.fog.density) : null
@@ -145,6 +154,7 @@ export function createAulaScene(container, { reduceMotion = false, variant = 1, 
     }
     for (const l of extraLights) scene.remove(l)
     extraLights = []
+    bloom.setPreset(cfg.bloom?.[v])
     installRoom(room, v, false)
   }
 
@@ -189,7 +199,7 @@ export function createAulaScene(container, { reduceMotion = false, variant = 1, 
     camera.position.copy(pos)
     camera.lookAt(look)
     for (const fn of frameHooks) fn(dt, time)
-    renderer.render(scene, camera)
+    bloom.render()
   }
 
   function dispose() {
@@ -197,6 +207,7 @@ export function createAulaScene(container, { reduceMotion = false, variant = 1, 
     disposed = true
     ro.disconnect()
     disposeObject(scene)
+    bloom.dispose()
     renderer.dispose()
     renderer.forceContextLoss()
     renderer.domElement.remove()
@@ -212,6 +223,7 @@ export function createAulaScene(container, { reduceMotion = false, variant = 1, 
       return currentRoom
     },
     renderer,
+    bloom,
     update,
     dispose,
     scene,

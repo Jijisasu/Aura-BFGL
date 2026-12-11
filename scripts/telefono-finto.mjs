@@ -4,7 +4,7 @@
 // All'ingresso (phase 'ingresso') invia {t:'inizia'} come il tasto INIZIA del telefono vero (ripetuto ogni secondo finche' lo
 // schermo non passa a 'stadio1'). Stadio 1: soffia (mic 0.8, 20/s) per tutto lo stadio (la narrazione a tratti segue il soffio).
 // Stadio 2 fase A: UNO swipe per oggetto (v +1.2): poi aspetta che la rivoluzione del tamburo finisca (messaggio 'seen') e che la
-// clip della suora sia finita (audio-ended finto) prima del successivo, finche' i 3 oggetti sono visti.
+// clip della suora sia finita (audio-ended finto) e che l'oggetto sia rientrato nello scomparto (hint 'Swipa per girare il cilindro') prima del successivo, finche' i 3 oggetti sono visti.
 // Fase B: dito frenetico: colpi di ~250 ms con drag dx=+35 a 30/s, rilascio swipe v 2.5, pausa 80 ms, e da capo.
 // Stadio 3: prima spazza lo sguardo (look) con yaw da -pi a +pi e ritorno a 0,25 rad/s, pitch fisso -0,1, 30 messaggi/s
 // (il fascio di ~13 gradi resta su ogni suora per ~1,9 s > 1,5 s di rivelazione) per al massimo ~25 s o finche' ne ha
@@ -94,7 +94,8 @@ function onPlay(m) {
 // il display invia 'seen' e parte la clip della suora. Il prossimo swipe solo quando seen == swipe fatti e l'audio e' finito.
 let swipesSent = 0
 every(500, () => {
-  if (phase === 'stadio2' && seen < 3 && swipesSent === seen && !audioPlaying) {
+  // il display accetta lo swipe solo a oggetto rientrato: lo annuncia con l'hint 'Swipa per girare il cilindro'
+  if (phase === 'stadio2' && seen < 3 && swipesSent === seen && !audioPlaying && hint.startsWith('Swipa')) {
     swipesSent++
     send({ t: 'swipe', v: 1.2 })
     log('-> swipe ' + swipesSent + '/3 (v=1.2)')
@@ -207,7 +208,10 @@ function connect() {
         done(0, `OK: fase fine ricevuta dopo ${((Date.now() - t0) / 1000).toFixed(1)} s`)
       }
     } else if (m.t === 'play') onPlay(m)
-    else if (m.t === 'stop') clearTimeout(playTimer)
+    else if (m.t === 'stop') {
+      clearTimeout(playTimer)
+      audioPlaying = false // senza questo, dopo un salto (--salta) il telefono finto credeva che la clip suonasse ancora e non faceva piu' swipe
+    }
     else if (m.t === 'seen') seen = Number(m.count) || 0
     else if (m.t === 'found') found = Number(m.count) || 0
     else if (m.t === 'hint') hint = String(m.text || '')

@@ -27,6 +27,12 @@ export const tuning = {
   revolutionSeconds: 2.8,
   minSwipe: 0.05, // sotto questa forza (v * swipeGain) lo swipe e' ignorato
 
+  // OGGETTO CHE FLUTTUA (ruota finale): dopo il giro l'oggetto esce dallo scomparto e va verso la camera, al centro dello schermo,
+  // dove resta (con dondolio e rotazione lenta) finche' suona la clip della suora; poi torna nello scomparto prima del prossimo swipe.
+  // distance = metri dalla camera; scale = ingrandimento generale rispetto allo scomparto (e scales = per oggetto: ferro, gomitolo, spezie); bob/sway = ampiezza del dondolio (m) e della rotazione (rad);
+  // glow = forza dell'emissivo (cosi' il bloom lo prende; glows = per oggetto); light = intensita' della luce puntiforme che lo illumina
+  float: { outSeconds: 1.5, backSeconds: 1.2, distance: 0.9, scale: 1, scales: [0.8, 0.85, 0.8], bob: 0.025, sway: 0.55, glow: 1, glows: [0.8, 0.5, 0.1], light: 1 },
+
   // fase A (segnaposto a 3 scomparti): uno scomparto e' "visto" se e' di fronte (+-facingDeg), il cilindro e' lento e resta cosi' per dwell secondi
   facingDeg: 20,
   settleSpeed: 0.35,
@@ -46,7 +52,7 @@ export const tuning = {
   holdSeconds: 1.2, // buio quasi totale prima del cambio di stanza (l'ultima parte sfuma a nero pieno)
   revealSeconds: 2.5, // dal nero alla terza stanza
   // stanza 3 (luce di luna): colore, intensita' della luce direzionale e dell'ambiente, sfondo
-  moon: { color: 0xa9c4ff, intensity: 1.5, ambient: 0.35, ambientSky: 0x2b3d70, ambientGround: 0x0b1020, roomLights: 0.04, background: 0x060a14 },
+  moon: { color: 0xa9c4ff, intensity: 0.2, ambient: 0.04, ambientSky: 0x2b3d70, ambientGround: 0x0b1020, roomLights: 0.04, background: 0x060a14 },
 
   // cilindro segnaposto (metri) e posizione davanti alla camera
   drum: { distance: 4.6, radius: 1.1, height: 2.2, lift: 0.15 },

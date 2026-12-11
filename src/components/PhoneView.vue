@@ -69,6 +69,8 @@ const nowPlaying = computed(() => {
   if (playingId.value === null) return ''
   return vociById[playingId.value]?.speaker || 'in ascolto'
 })
+// Stadio 1: il soffio ha svelato l'ingresso e il display manda 'Non soffiare più. Guarda lo schermo': niente microfono e barra del soffio
+const lookScreen = computed(() => phase.value === 'stadio1' && hint.value.startsWith('Non soffiare'))
 const listening = computed(() => phase.value !== 'stadio1' && (playingId.value !== null || hint.value.startsWith('Ascolta')))
 net.on('play', (m) => {
   if (typeof m.id === 'string' && !ended.value) audio.play(m.id, Number(m.from), Number(m.to), Number.isFinite(Number(m.n)) && m.n !== null ? Number(m.n) : undefined)
@@ -663,6 +665,16 @@ onBeforeUnmount(() => {
           {{ sensors.mic === 'no' ? 'Riprova' : 'Inizia' }}
         </button>
         <button v-if="debug" class="fake" type="button" @click="startFake">Avvia senza microfono</button>
+      </template>
+
+      <!-- FASE 02: dopo il soffio (hint 'Non soffiare più…'): si guarda lo schermo -->
+      <template v-else-if="lookScreen">
+        <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z" />
+          <circle cx="12" cy="12" r="3" />
+        </svg>
+        <h1 class="title">Non soffiare più</h1>
+        <p class="sub">Guarda lo schermo</p>
       </template>
 
       <!-- FASE 02: soffio -->

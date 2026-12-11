@@ -8,7 +8,7 @@ import { createAulaScene } from '../aula/scene.js'
 import { loadGlb } from '../aula/loadRoom.js'
 import { createDrum, STEP } from '../aula/drum.js'
 import { disposeObject } from '../aula/scene.js'
-import { createFogLayer } from '../fogLayer.js'
+import { createFogLayer, fogDefaults } from '../fogLayer.js'
 import { tuning } from '../content/stadio2.js'
 import { suoraPerScomparto, vociById } from '../content/voci.js'
 import { chiusura } from '../content/stadio3.js'
@@ -27,9 +27,11 @@ import { aulaConfig } from '../aula/config.js'
 //   Fase B "piu' veloce": girando veloce a lungo scende la notte (le luci della stanza si spengono, tutto vira al blu);
 //   a notte piena: un secondo di buio, poi la stanza e il cilindro vengono sostituiti dalla terza stanza, di notte.
 // ?debug&stadio=3 parte direttamente dalla terza stanza (?stadio=4 e' un alias di 3).
-// FASE 05 (chiusura): quando Stadio3 emette 'chiusura' (Santa Chiara ha finito di parlare + pausa) parte la
-// "risalita luminosa": la camera sale e si inclina verso l'alto mentre la scena sfuma nella nebbia bianca. Si invia
-// phase 'fine' al telefono e, a risalita finita, si emette 'fine' (DisplayView resetta l'installazione).
+// FASE 05 (chiusura): quando Stadio3 emette 'chiusura' (Santa Chiara ha finito di parlare + pausa) parte il crescendo: il
+// bagliore sale sempre piu' intenso fino a un bianco pieno (velo bianco al 100%). Si invia phase 'fine' al telefono e, a bianco
+// raggiunto (e voce 'chiusura' finita), si emette 'fine' (DisplayView resetta l'installazione con un nuovo QR).
+// OGGETTI (fase A): dopo il giro l'oggetto esce dallo scomparto e fluttua al centro dello schermo finche' suona la clip della
+// suora, poi rientra (tuning.float); il prossimo swipe e' accettato solo a oggetto rientrato.
 const props = defineProps({ net: Object, code: String, voice: Object, stopAt: Number, direct3: Boolean })
 const emit = defineEmits(['fine'])
 
@@ -56,7 +58,8 @@ watch(peer, (v) => v && (everPaired.value = true), { immediate: true })
 
 // parametri modificabili dal pannello debug (copia dei valori di default)
 const p = { ...tuning }
-const fogParams = { force: 1, count: 320, opacity: 0.35, returnSpeed: 0.4 }
+const fogParams = { ...fogDefaults }
+const fl = { ...tuning.float, scales: [...tuning.float.scales], glows: [...tuning.float.glows] } // oggetto che fluttua (modificabile dal pannello debug)
 const readout = { omega: 0, night: 0, seen: 0 }
 
 // stato
@@ -176,9 +179,13 @@ async function playNun(idx) {
   nunPlaying = true
   const completed = await props.voice.play(suoraPerScomparto[idx])
   nunPlaying = false
-  if (unmounted || !completed || phase !== 'A') return // fermata (SKIP): ci pensa skipToB
-  if (seenCount === 3) phaseBT = p.phaseBDelay
-  else sendState() // di nuovo "Swipa per girare" per l'oggetto successivo
+  if (unmounted) return
+  if (!completed || phase !== 'A') return resetFloat() // fermata (SKIP): ci pensa skipToB
+  // l'oggetto torna nello scomparto, poi si puo' ripartire (o, dopo la 3a, la fase B)
+  floatBack(() => {
+    if (seenCount === 3) phaseBT = p.phaseBDelay
+    else sendState() // di nuovo "Swipa per girare" per l'oggetto successivo
+  })
 }
 
 function enterPhaseB() {
@@ -197,6 +204,7 @@ function skipToB(force = false) {
   if (!active || mode !== 'play' || phase === 'B') return
   if (!force && seenCount < 1) return
   if (nunPlaying) props.voice.stop() // ferma anche l'audio sul telefono
+  resetFloat()
   rev = null
   seen.fill(true)
   seenCount = 3
@@ -354,8 +362,142 @@ function showObject(k) {
   const list = scene?.room?.extras?.objects || []
   list.forEach((h, i) => (h.visible = i === k))
 }
+// --- Oggetto che esce dallo scomparto e fluttua al centro dello schermo (ruota finale, fase A) ---
+// L'oggetto (holder, figlio del tamburo) si sposta in coordinate locali del tamburo: il tamburo e' fermo (theta = PI) per tutta
+// la durata, quindi basta convertire il punto davanti alla camera una volta. Stati: 'out' (esce), 'hold' (fluttua mentre suona la
+// clip), 'back' (rientra). Nessun nuovo swipe finche' flt non torna a null.
+let flt = null // { idx, state, t, from: Vector3, fromScale, fromGlow, to: Vector3, done }
+let objLight = null
+const WHITE = new THREE.Color(1, 1, 1)
+const fltTarget = new THREE.Vector3()
+const fltDir = new THREE.Vector3()
+function objHolder(i) {
+  return scene?.room?.extras?.objects?.[i] || null
+}
+// prepara l'emissivo (una volta): con mappa colore l'emissivo la usa, cosi' non serve ricompilare gli shader
+function prepGlow(h) {
+  if (h.userData.glowReady) return
+  h.userData.glowReady = true
+  h.userData.rest = { pos: h.position.clone(), rotY: h.rotation.y, scale: h.scale.x }
+  h.userData.mats = []
+  h.traverse((o) => {
+    if (!o.isMesh) return
+    for (const m of Array.isArray(o.material) ? o.material : [o.material]) {
+      if (!m || !m.emissive) continue
+      if (m.map && !m.emissiveMap) {
+        m.emissiveMap = m.map
+        m.needsUpdate = true
+      }
+      m.emissive.set(0x000000)
+      m.emissiveIntensity = 1
+      h.userData.mats.push(m)
+    }
+  })
+}
+function setGlow(h, k, idx = 0) {
+  const amount = fl.glow * (fl.glows[idx] ?? 1)
+  for (const m of h.userData.mats || []) {
+    if (k <= 0.001) m.emissive.set(0x000000)
+    else m.emissive.copy(m.color).lerp(WHITE, 0.45).multiplyScalar(k * amount) // schiarito: anche i metalli scuri prendono il bagliore
+  }
+  if (objLight) {
+    objLight.intensity = k * fl.light
+    objLight.visible = k > 0.001
+  }
+}
+function startFloat(idx) {
+  const h = objHolder(idx)
+  if (!h || !drumGroup) return
+  prepGlow(h)
+  // punto davanti alla camera, al centro dello schermo, in coordinate locali del tamburo
+  const { pos, look } = scene.basePose
+  fltDir.subVectors(look, pos).normalize()
+  fltTarget.copy(pos).addScaledVector(fltDir, fl.distance)
+  drumGroup.updateWorldMatrix(true, false)
+  const to = drumGroup.worldToLocal(fltTarget.clone())
+  flt = { idx, state: 'out', t: 0, from: h.position.clone(), fromScale: h.scale.x, fromGlow: 0, to, done: null, rotBase: h.userData.rest.rotY, fromRot: h.rotation.y }
+}
+// rientro (anche durante l'uscita): parte dalla posizione attuale
+function floatBack(done) {
+  if (!flt) return done?.()
+  const h = objHolder(flt.idx)
+  if (!h) {
+    flt = null
+    return done?.()
+  }
+  flt.from = h.position.clone()
+  flt.fromScale = h.scale.x
+  flt.fromRot = h.rotation.y
+  flt.fromGlow = flt.glow ?? 0
+  flt.state = 'back'
+  flt.t = 0
+  flt.done = done
+}
+// subito a riposo (skip, smontaggio)
+function resetFloat() {
+  if (!flt) return
+  const h = objHolder(flt.idx)
+  if (h) {
+    const r = h.userData.rest
+    h.position.copy(r.pos)
+    h.rotation.y = r.rotY
+    h.scale.setScalar(r.scale)
+    setGlow(h, 0)
+  }
+  flt = null
+}
+const fltScale = (i) => fl.scale * (fl.scales[i] ?? 1)
+function floatStep(dt, time) {
+  if (!flt) return
+  const h = objHolder(flt.idx)
+  if (!h) {
+    flt = null
+    return
+  }
+  const r = h.userData.rest
+  flt.t += dt
+  const bobY = Math.sin(time * 1.7) * fl.bob
+  const sway = Math.sin(time * 0.8) * fl.sway
+  if (flt.state === 'out') {
+    const e = easeInOutCubic(clamp(flt.t / Math.max(0.2, fl.outSeconds), 0, 1))
+    h.position.lerpVectors(flt.from, flt.to, e)
+    h.position.y += bobY * e
+    h.scale.setScalar(flt.fromScale + (fltScale(flt.idx) * r.scale - flt.fromScale) * e)
+    h.rotation.y = flt.fromRot + (r.rotY + sway - flt.fromRot) * e
+    flt.glow = e
+    if (flt.t >= fl.outSeconds) {
+      flt.state = 'hold'
+      flt.t = 0
+    }
+  } else if (flt.state === 'hold') {
+    h.position.copy(flt.to)
+    h.position.y += bobY
+    h.scale.setScalar(fltScale(flt.idx) * r.scale)
+    h.rotation.y = r.rotY + sway
+    flt.glow = 1
+  } else {
+    const e = easeInOutCubic(clamp(flt.t / Math.max(0.2, fl.backSeconds), 0, 1))
+    h.position.lerpVectors(flt.from, r.pos, e)
+    h.scale.setScalar(flt.fromScale + (r.scale - flt.fromScale) * e)
+    h.rotation.y = flt.fromRot + (r.rotY - flt.fromRot) * e
+    flt.glow = flt.fromGlow * (1 - e)
+    if (flt.t >= fl.backSeconds) {
+      const done = flt.done
+      resetFloat()
+      done?.()
+      return
+    }
+  }
+  setGlow(h, flt.glow, flt.idx)
+  // luce puntiforme appena davanti all'oggetto (verso la camera): fa scattare il bloom sulle sue superfici
+  if (objLight) {
+    h.getWorldPosition(objLight.position)
+    objLight.position.addScaledVector(fltDir, -0.35)
+  }
+}
+
 function startRevolution(dw) {
-  if (rev || nunPlaying || objNext >= 3 || phaseBT >= 0 || Math.abs(dw) < p.minSwipe) return
+  if (rev || flt || nunPlaying || objNext >= 3 || phaseBT >= 0 || Math.abs(dw) < p.minSwipe) return
   rev = { t: 0, dir: Math.sign(dw) || 1, swapped: false, idx: objNext }
   props.net.send({ t: 'hint', text: 'Ascolta…' })
 }
@@ -377,6 +519,7 @@ function revolutionStep(dt) {
       seenCount = seen.filter(Boolean).length
       seenShown.value = seenCount
       props.net.send({ t: 'seen', count: seenCount })
+      startFloat(idx)
       playNun(idx)
     }
   }
@@ -520,10 +663,13 @@ async function playLivello2() {
   maybeActivate()
 }
 
-// --- FASE 05: risalita luminosa ---
+// --- FASE 05: crescendo di bagliore e bianco ---
+// Santa Chiara ha finito: il bagliore (bloom) sale sempre piu' intenso (soglia a 0, intensita' e raggio al massimo) e un velo
+// bianco additivo sale al 100% (suona la voce 'chiusura'). Poi si emette 'fine': DisplayView riparte con un nuovo QR.
+// Salta (o una clip di chiusura finita molto prima del previsto) porta subito al bianco.
 let riseT = -1
 let riseDone = false
-let offRiseHook = null
+let bloom0 = null
 
 function startRise() {
   if (riseT >= 0 || unmounted || !scene) return
@@ -535,28 +681,26 @@ function startRise() {
   net.send({ t: 'hint', text: 'Grazie per la visita' })
   net.send({ t: 'vibrate', pattern: [200, 80, 200] })
   counterOn.value = false
-  // nuovo strato di nebbia (quello della transizione e' stato eliminato), che parte invisibile e sale con la risalita
-  if (fogEl.value) {
-    fogEl.value.style.transition = 'none'
-    fogEl.value.style.display = ''
-    fogEl.value.style.opacity = '0'
-  }
-  if (!fogLayer) fogLayer = createFogLayer(fogEl.value, fogParams)
-  // gancio registrato dopo quello di Stadio3: gira dopo di lui e sovrappone salita e inclinazione alla posa
-  offRiseHook = scene.onFrame(() => {
-    const k = smooth(riseT / chiusura.riseSeconds)
-    scene.camera.position.y += chiusura.lift * k
-    scene.camera.rotation.x += chiusura.tilt * k * (reduce ? 0.4 : 1)
-  })
+  bloom0 = { ...scene.bloom.params }
+  scene.bloom.params.enabled = true
 }
 
-function riseStep(dt, now) {
+function riseStep(dt) {
   if (riseT < 0) return
+  const T = Math.max(1, chiusura.bloomSeconds)
+  // clip finita (o saltata) molto prima della fine del crescendo: si va subito al bianco
+  if (chiusuraDone && riseT < T * 0.85) riseT = T
   riseT += dt
-  const T = chiusura.riseSeconds
-  fogLayer?.update(dt, now / 1000, 0, false)
-  if (fogEl.value) fogEl.value.style.opacity = smooth((riseT / T) * 1.4).toFixed(3)
-  if (riseEl.value) riseEl.value.style.opacity = smooth((riseT - T * 0.3) / (T * 0.7)).toFixed(3)
+  const e = clamp(riseT / T, 0, 1)
+  const b = scene?.bloom.params
+  if (b && bloom0) {
+    const g = e * e * (0.4 + 0.6 * e) // accelera: sempre piu' intenso
+    b.strength = bloom0.strength + (chiusura.bloomStrength - bloom0.strength) * g
+    b.threshold = bloom0.threshold * (1 - Math.min(1, e * 1.6))
+    b.radius = bloom0.radius + (1 - bloom0.radius) * e
+  }
+  // velo bianco additivo: parte a meta' crescendo e arriva al 100%
+  if (riseEl.value) riseEl.value.style.opacity = smooth((e - 0.4) / 0.6).toFixed(3)
   // il reset aspetta anche la fine della voce di chiusura
   if (!riseDone && riseT >= T + chiusura.holdWhite && chiusuraDone) {
     riseDone = true
@@ -598,9 +742,10 @@ function frame(now) {
   }
   endingStep(dt)
   captionStep()
+  floatStep(dt, now / 1000)
   scene?.update(dt, now / 1000, 1, props.stopAt ?? 0.5)
   fogStep(dt, now)
-  riseStep(dt, now)
+  riseStep(dt)
 }
 
 // --- Costruzione del cilindro davanti alla camera ---
@@ -628,6 +773,10 @@ async function build() {
     showObject(-1)
     applyDolly(0) // la camera parte dall'ingresso, dietro le colonne
     collectLights()
+    // luce puntiforme dell'oggetto che fluttua (spenta finche' non serve: gia' presente, cosi' gli shader non si ricompilano)
+    objLight = new THREE.PointLight(0xfff0dc, 0, 3.2, 1.4)
+    objLight.visible = false
+    scene.scene.add(objLight)
     ready = true
     return
   }
@@ -767,6 +916,18 @@ async function setupPane() {
       })
     }
   }
+  const fo = pane.addFolder({ title: 'Oggetto che fluttua', expanded: false })
+  fo.addBinding(fl, 'outSeconds', { label: 'Uscita (s)', min: 0.3, max: 4, step: 0.1 })
+  fo.addBinding(fl, 'backSeconds', { label: 'Rientro (s)', min: 0.3, max: 4, step: 0.1 })
+  fo.addBinding(fl, 'distance', { label: 'Distanza camera (m)', min: 0.3, max: 1.6, step: 0.05 })
+  fo.addBinding(fl, 'scale', { label: 'Scala', min: 0.3, max: 3, step: 0.05 })
+  fl.glows.forEach((_, i) => fo.addBinding(fl.glows, i, { label: 'Emissivo oggetto ' + (i + 1), min: 0, max: 4, step: 0.05 }))
+  fl.scales.forEach((_, i) => fo.addBinding(fl.scales, i, { label: 'Scala oggetto ' + (i + 1), min: 0.2, max: 2, step: 0.05 }))
+  fo.addBinding(fl, 'glow', { label: 'Emissivo', min: 0, max: 4, step: 0.05 })
+  fo.addBinding(fl, 'light', { label: 'Luce', min: 0, max: 20, step: 0.5 })
+  fo.addBinding(fl, 'bob', { label: 'Dondolio (m)', min: 0, max: 0.1, step: 0.005 })
+  fo.addBinding(fl, 'sway', { label: 'Rotazione (rad)', min: 0, max: 2, step: 0.05 })
+  scene?.bloom.addToPane(pane)
   props.voice.addToPane(pane)
   const ph = f.addFolder({ title: 'Telefono finto' })
   ph.addButton({ title: 'Apri telefono finto' }).on('click', () => window.open(`/c/${props.code}?debug`, '_blank'))
@@ -779,6 +940,7 @@ onMounted(() => {
   if (debug)
     window.__crypta = {
       scene,
+      fl,
       setTheta: (v) => {
         theta = v
         omega = 0
@@ -811,7 +973,7 @@ onBeforeUnmount(() => {
   unmounted = true
   cancelAnimationFrame(raf)
   offs.forEach((off) => off())
-  offRiseHook?.()
+  if (objLight) scene?.scene.remove(objLight)
   window.removeEventListener('keydown', onKey)
   pane?.dispose()
   pane = null
@@ -826,7 +988,7 @@ onBeforeUnmount(() => {
   <div class="stadio">
     <!-- dal basso: aula 3D, velo, nebbia, didascalia, vignettatura notte, nero, QR, debug -->
     <div ref="aulaEl" class="layer"></div>
-    <div ref="veil" class="layer veil"></div>
+    <div ref="veil" class="layer veil veil-grain"></div>
     <div ref="fogEl" class="layer"></div>
 
     <div ref="vignetteEl" class="layer vignette"></div>
@@ -867,7 +1029,6 @@ onBeforeUnmount(() => {
   inset: 0;
 }
 .veil {
-  background: rgb(200, 209, 219);
   opacity: 1;
   pointer-events: none;
 }
@@ -877,9 +1038,10 @@ onBeforeUnmount(() => {
   pointer-events: none;
 }
 .rise {
-  background: rgb(240, 243, 247); /* nebbia bianca della chiusura */
+  background: #fff; /* velo bianco del finale: sale al 100% sopra tutto */
   opacity: 0;
   pointer-events: none;
+  z-index: 60;
 }
 .counter {
   position: absolute;
@@ -954,6 +1116,7 @@ onBeforeUnmount(() => {
   transform-origin: left;
 }
 .black {
+  z-index: 61;
   background: #000;
   opacity: 0;
   pointer-events: none;

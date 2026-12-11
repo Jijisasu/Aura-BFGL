@@ -9,6 +9,7 @@ import { suore, suorePlaceholder, tuning, santaChiara, chiusura, popupSuore, pop
 import { beamUniforms, setBeam, createBeamCone } from '../aula/pointsReveal.js'
 import { wrapAngle } from '../orientation.js'
 import { aulaConfig } from '../aula/config.js'
+import { vociById } from '../content/voci.js'
 
 // Stadio 3 (display): le suore e Santa Chiara. Continua nella stessa scena della terza stanza (notte): nessun ricaricamento.
 // Questo componente non ha un suo ciclo di rendering: si aggancia al frame di Stadio2 con scene.onFrame().
@@ -273,6 +274,8 @@ let found = 0
 let scReached = false // Santa Chiara ha parlato (una volta sola)
 let scT = 0 // secondi dall'inizio dell'intensificazione
 let scSpeaking = false // suona la clip di Santa Chiara
+let scSpeechT = 0 // secondi di parlato (fa crescere la pulsazione dell'aureola)
+let pulsePh = 0 // fase della pulsazione
 let closeTimer = 0
 let closing = false
 function requestClose() {
@@ -629,8 +632,14 @@ function santaChiaraStep(dt) {
     // punti: luminosita' di base sempre accesa che sale a 1 quando si arriva; aureola e raggi pulsano (di piu' mentre parla)
     const s = p.santa
     const k = clamp((sc.glow - d.idleLevel) / Math.max(0.01, 1 - d.idleLevel), 0, 1)
-    const amp = scSpeaking ? s.pulseSpeaking : s.pulseIdle * (0.6 + 0.4 * k)
-    const pulse = reduce ? 0.5 * amp : (0.5 + 0.5 * Math.sin(tNow * s.pulseSpeed)) * amp
+    // mentre parla (e fino al finale) la pulsazione cresce in ampiezza e in velocita' col tempo di parlato
+    if (scSpeaking) scSpeechT += dt
+    const prog = scReached ? clamp(scSpeechT / Math.max(1, vociById['santa-chiara']?.duration || 20), 0, 1) : 0
+    const grow = prog * prog * (3 - 2 * prog)
+    const amp = scReached ? s.pulseSpeaking + (s.pulseMax - s.pulseSpeaking) * grow : s.pulseIdle * (0.6 + 0.4 * k)
+    pulsePh += dt * (s.pulseSpeed + (s.pulseSpeedMax - s.pulseSpeed) * (scReached ? grow : 0))
+    const wave = Math.pow(0.5 + 0.5 * Math.sin(pulsePh), 1.6) // battito: picchi piu' stretti delle valli
+    const pulse = reduce ? 0.5 * amp : wave * amp
     for (const m of sc.umats) {
       m.uniforms.uBase.value = s.base + (1 - s.base) * k
       m.uniforms.uPulse.value = pulse
@@ -657,6 +666,9 @@ if (debug)
       yawVel = pitchVel = 0
     },
     p,
+    setSpeech(v) {
+      scSpeechT = v // prove: avanza il tempo di parlato di Santa Chiara (fa crescere la pulsazione)
+    },
     pt,
   }
 
@@ -758,7 +770,7 @@ watch(
     folder.addBinding(p, 'lookDeadzone', { label: 'Zona morta sguardo (rad)', min: 0, max: 0.02, step: 0.0005 })
     if (FINAL) {
       const lf = folder.addFolder({ title: 'Lanterna a punti' })
-      lf.addBinding(pt, 'base', { label: 'Livello al buio (aula)', min: 0, max: 0.5, step: 0.005 })
+      lf.addBinding(pt, 'base', { label: 'Livello al buio (aula)', min: 0, max: 0.5, step: 0.001 })
       lf.addBinding(p.beam, 'gain', { label: 'Forza fascio (guadagno)', min: 0, max: 6, step: 0.05 })
       lf.addBinding(p, 'coneOpacity', { label: 'Opacità cono di luce', min: 0, max: 0.6, step: 0.005 })
       lf.addBinding(p.beam, 'softness', { label: 'Bordo sfumato', min: 0, max: 0.95, step: 0.01 })

@@ -17,6 +17,16 @@ export const aulaConfig = {
   // nebbia leggera per dare profondita' (density = 0 per spegnerla)
   fog: { color: 0x1a1410, density: 0.014 },
 
+  // BAGLIORE (bloom, src/aula/bloom.js) per stadio: threshold = luminosita' sopra cui si accende, strength = intensita',
+  // radius = ampiezza dell'alone. Nello stadio 3 (punti su nero) serve soprattutto a Santa Chiara e al finale.
+  bloom: {
+    1: { enabled: true, threshold: 0.8, strength: 0.6, radius: 0.6 },
+    // stadio 2: stanza gia' molto chiara, soglia alta: il bagliore prende soprattutto l'oggetto che fluttua (emissivo + luce)
+    2: { enabled: true, threshold: 1.2, strength: 0.6, radius: 0.55 },
+    // stadio 3 (punti additivi): clamp = il bagliore lavora sull'immagine gia' limitata a 1; di norma leggero, il finale lo fa salire
+    3: { enabled: true, threshold: 0.9, strength: 0.25, radius: 0.5, clamp: true },
+  },
+
   // oscillazione molto lieve della camera (in metri); ignorata con prefers-reduced-motion
   sway: { amount: 0.018, speed: 0.55 },
 
@@ -117,12 +127,12 @@ export const aulaConfig = {
     // livello 03: punti bianchi su nero. base = luminosita' al buio dell'aula (quasi nera: il resto lo fa il fascio);
     // gain = forza del fascio (contrasto); size = metri
     l3: {
-      base: 0.02,
+      base: 0.007, // quasi buio totale: il resto della stanza lo illumina solo il fascio
       gain: 1.8,
       size: 0.022,
       grow: 0.3,
-      ghost: { hidden: 0.0, gain: 1.1, size: 0.016 },
-      santa: { base: 0.7, size: 0.02 },
+      ghost: { hidden: 0.0, gain: 0.6, size: 0.016 },
+      santa: { base: 0.7, size: 0.02 }, // (base di Santa Chiara: vedi tuning.santa.base in content/stadio3.js)
     },
   },
 

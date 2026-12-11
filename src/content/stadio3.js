@@ -60,7 +60,7 @@ export const santaChiara = {
   haloInnerR: 0.3,
   placeholderPosition: [0, 0.9, -16.5],
   speakDistance: 4, // m (orizzontali): entro questa distanza si illumina e parla
-  idleLevel: 0.3, // livello di bagliore/luce/aureola prima di parlare (0..1), cosi' si vede al buio
+  idleLevel: 0.2, // livello di bagliore/luce/aureola prima di parlare (0..1): fioco ma ancora rintracciabile al buio
   intensifySeconds: 1.5, // tempo per salire da idleLevel a 1
   scale: 1.15, // rispetto alla suora
   color: 0xe9e0cc, // veste avorio
@@ -100,7 +100,7 @@ export const tuning = {
   // bagliore della suora rivelata: dissolvenza in entrata (s), valore col fascio sopra, valore di riposo
   glowFade: 0.6,
   glowLit: 1,
-  glowRest: 0.25,
+  glowRest: 0.04, // suora gia' trovata ma fuori dal fascio: quasi invisibile
   glowColor: 0xffb877,
   glowIntensity: 0.9, // intensita' emissiva a glow = 1
 
@@ -117,14 +117,17 @@ export const tuning = {
   // piu' il contributo del fascio. softness = quanto e' sfumato il bordo del cono (0 netto .. 1 tutto sfumato);
   // maxDist = portata (m) oltre la quale il fascio sfuma a zero; gain = forza del fascio sui punti dell'aula e sulle suore
   // cono: bordo morbido (angolo) + attenuazione con la distanza. gain 1,8 = piu' contrasto: il buio resta quasi nero (aula base 0,02)
-  beam: { softness: 0.65, maxDist: 9, gain: 1.8 },
+  // softness bassa = bordo stretto: la zona illuminata coincide con il fascio, con una stretta fascia di sfumatura
+  beam: { softness: 0.22, maxDist: 9, gain: 1.8 },
   // cono di luce visibile (polvere nel fascio, additivo): opacita' massima. 0 = spento
-  coneOpacity: 0.3,
+  coneOpacity: 0.16,
   // suore fantasma: base al buio (0 = invisibili finche' non le illumini), bagliore da rivelata (glowLit con il fascio sopra, un quarto a riposo),
   // e quanto si accendono mentre il fascio e' su di loro (prima di trovarle)
-  ghost: { hidden: 0.0, glowLit: 0.4, focusBoost: 0.3 },
+  ghost: { hidden: 0.0, glowLit: 0.45, focusBoost: 0.3 },
   // Santa Chiara (punti): luminosita' di base sempre accesa; l'alone pulsa (velocita' rad/s, ampiezza a riposo e mentre parla)
-  santa: { base: 0.55, pulseSpeed: 2.2, pulseIdle: 0.35, pulseSpeaking: 0.9, float: 0.04 },
+  // Mentre parla l'aureola pulsa in modo ritmico e CRESCENTE: ampiezza da pulseSpeaking a pulseMax e velocita' da pulseSpeed a
+  // pulseSpeedMax, in proporzione al tempo di parlato (poi resta al massimo fino al finale)
+  santa: { base: 0.12, pulseSpeed: 2.2, pulseSpeedMax: 6, pulseIdle: 0.35, pulseSpeaking: 0.9, pulseMax: 3.2, float: 0.04 },
 
   // torcia: luce a faro attaccata alla camera. decay 1.2 e distance 45 danno una caduta dolce con la distanza
   flashlight: { color: 0xffe2b8, intensity: 40, decay: 1.2, distance: 45, penumbra: 0.85 },
@@ -140,13 +143,13 @@ export const tuning = {
   },
 }
 
-// FASE 05 (chiusura e reset): dopo che la voce di Santa Chiara e' finita e passa closeDelay secondi parte la
-// "risalita luminosa": per riseSeconds la camera sale (lift, metri) e si inclina verso l'alto (tilt, radianti)
-// mentre la scena sfuma nella nebbia bianca; poi resta bianco ancora holdWhite secondi e l'installazione si resetta.
+// FASE 05 (chiusura e reset): mentre Santa Chiara parla l'aureola pulsa sempre piu'. Quando ha finito e passa closeDelay secondi
+// parte il CRESCENDO: per bloomSeconds il bagliore (bloom) sale sempre piu' intenso fino a coprire tutto lo schermo e un velo
+// bianco additivo arriva al 100% (suona la voce 'chiusura'); poi resta bianco ancora holdWhite secondi e l'installazione si
+// resetta con un nuovo QR (nuovo codice stanza). "Salta" porta subito al bianco.
 export const chiusura = {
-  closeDelay: 2,
-  riseSeconds: 7,
-  holdWhite: 1.2,
-  lift: 6,
-  tilt: 0.9,
+  closeDelay: 1,
+  bloomSeconds: 6, // crescendo del bagliore (e del bianco) fino al bianco pieno
+  bloomStrength: 4, // intensita' del bagliore a fine crescendo (la soglia scende a 0, il raggio sale a 1)
+  holdWhite: 1,
 }

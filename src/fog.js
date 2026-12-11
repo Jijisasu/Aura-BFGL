@@ -1,8 +1,14 @@
 import * as THREE from 'three'
 
-export const MAX_FOG = 420
+export const MAX_FOG = 560
 
-export const MOTES = 2200 // granelli di polvere fini (THREE.Points)
+// intensita' base della grana (0 = liscia)
+const GRAIN = 1.0
+// con centinaia di sprite sovrapposti la copertura satura subito: la frazione `residual` (0..1) e' scalata cosi' da corrispondere
+// grosso modo alla nebbia VISTA (0,10 = un velo leggero), non all'opacita' del singolo sprite
+const RESIDUAL_K = 0.05
+
+export const MOTES = 5200 // granelli di polvere fini (THREE.Points)
 
 // Rumore di valore (cella intera casuale + interpolazione): serve a rendere la nebbia granulosa e non liscia
 function valueNoise(size, cell, rnd) {
@@ -34,9 +40,9 @@ function makeFogTexture() {
   cv.width = cv.height = s
   const ctx = cv.getContext('2d')
   const g = ctx.createRadialGradient(s / 2, s / 2, 0, s / 2, s / 2, s / 2)
-  g.addColorStop(0, 'rgba(196,205,215,0.95)')
-  g.addColorStop(0.4, 'rgba(200,209,219,0.55)')
-  g.addColorStop(0.75, 'rgba(205,213,223,0.15)')
+  g.addColorStop(0, 'rgba(196,205,215,1)')
+  g.addColorStop(0.45, 'rgba(200,209,219,0.7)')
+  g.addColorStop(0.78, 'rgba(205,213,223,0.25)')
   g.addColorStop(1, 'rgba(205,213,223,0)')
   ctx.fillStyle = g
   ctx.fillRect(0, 0, s, s)
@@ -46,7 +52,7 @@ function makeFogTexture() {
   for (let y = 0; y < s; y++) {
     for (let x = 0; x < s; x++) {
       const k = (y * s + x) * 4
-      const m = 0.55 + 0.9 * n1(x, y) * 0.5 + 0.7 * n2(x, y) * 0.35 + (Math.random() - 0.5) * 0.28
+      const m = 0.45 + 1.1 * n1(x, y) * 0.5 + 0.9 * n2(x, y) * 0.4 + (Math.random() - 0.5) * 0.6
       img.data[k + 3] = Math.max(0, Math.min(255, img.data[k + 3] * m))
     }
   }
@@ -64,7 +70,7 @@ export function createFog() {
 
   // Grana in spazio schermo: l'opacita' di ogni sprite e' modulata da un rumore a pixel (stesso per tutti gli sprite, quindi
   // non si "media" quando si sovrappongono) che cambia ~12 volte al secondo. Meno liscia, piu' pulviscolare.
-  const grain = { uSeed: { value: 0 }, uGrain: { value: 0.55 } }
+  const grain = { uSeed: { value: 0 }, uGrain: { value: GRAIN } }
   const onBeforeCompile = (shader) => {
     shader.uniforms.uSeed = grain.uSeed
     shader.uniforms.uGrain = grain.uGrain
@@ -75,7 +81,7 @@ export function createFog() {
         '#include <opaque_fragment>',
         `float gFine = h21(floor(gl_FragCoord.xy * 0.7));
         float gMid = h21(floor(gl_FragCoord.xy / 3.0) + 17.0);
-        diffuseColor.a *= clamp(1.0 + uGrain * ((gFine - 0.5) * 1.5 + (gMid - 0.5) * 0.9), 0.0, 2.0);
+        diffuseColor.a *= clamp(1.0 + uGrain * ((gFine - 0.5) * 1.9 + (gMid - 0.5) * 1.1), 0.0, 2.2);
         #include <opaque_fragment>`
       )
   }
@@ -148,9 +154,9 @@ export function createFog() {
         q = fract(q + 0.5) - 0.5;
         vec3 p = vec3(q * uBox * 1.1 * (10.0 - position.z) / 10.0, position.z); // la scatola si restringe verso la camera: riempie sempre lo schermo
         vec4 mv = modelViewMatrix * vec4(p, 1.0);
-        float size = (0.016 + aSeed.z * aSeed.z * 0.05);               // unita' di scena
-        gl_PointSize = clamp(size * uPx / max(-mv.z, 0.5), 1.3, 8.0);
-        vA = (0.2 + 0.55 * aSeed.x * aSeed.x) * mix(0.6, 1.0, step(0.45, aSeed.y));
+        float size = (0.02 + aSeed.z * aSeed.z * 0.06);               // unita' di scena
+        gl_PointSize = clamp(size * uPx / max(-mv.z, 0.5), 1.5, 7.0);
+        vA = (0.3 + 0.65 * aSeed.x * aSeed.x) * mix(0.7, 1.0, step(0.45, aSeed.y));
         vTone = step(0.45, aSeed.y);
         gl_Position = projectionMatrix * mv;
       }
@@ -191,21 +197,23 @@ export function createFog() {
   }
 
   // s: intensita' del soffio 0..1; closing: la nebbia si richiude con decisione (fine stadio)
-  function update(dt, time, s, p, closing = false) {
+  function update(dt, time, s, p, closing = false, hold = false) {
     const back = closing ? Math.max(p.returnSpeed, 1.2) : p.returnSpeed
-    const target = Math.min(1, s)
+    const target = hold ? 1 : Math.min(1, s)
+    const res = p.residual ?? 0.06 // nebbia residua (frazione dell'opacita' piena) a nebbia aperta
     if (target > clear) clear += (target - clear) * (1 - Math.exp(-6 * dt))
     else clear += (target - clear) * (1 - Math.exp(-back * 0.8 * dt))
 
     const count = Math.min(MAX_FOG, Math.round(p.count))
     const damp = Math.exp(-1.1 * dt)
     const pull = 1 - Math.exp(-back * dt)
-    const opacity = p.opacity * (1 - 0.94 * clear)
+    const resEff = res * RESIDUAL_K
+    const opacity = p.opacity * (resEff + (1 - resEff) * Math.pow(1 - clear, 2.5)) // curva ripida: la nebbia si dirada in modo progressivo
     // polvere: scorre con il tempo, svanisce con la nebbia
     mMat.uniforms.uTime.value = time
-    mMat.uniforms.uFade.value = Math.max(0, 1 - clear * 1.15)
+    mMat.uniforms.uFade.value = res + (1 - res) * Math.max(0, 1 - clear * 1.15)
     grain.uSeed.value = Math.floor(time * 12) * 1.37
-    grain.uGrain.value = 0.55 * (1 - 0.7 * clear)
+    grain.uGrain.value = GRAIN * (1 - 0.35 * clear)
 
     for (let i = 0; i < MAX_FOG; i++) {
       const q = parts[i]
@@ -216,13 +224,14 @@ export function createFog() {
       }
       sp.visible = true
 
-      // posizione di riposo con una lenta deriva
+      // posizione di riposo con una lenta deriva (a nebbia residua e' piu' ampia: si vede la nebbia che si muove)
       const t = time * 0.12
-      const rx = q.rest.x + Math.sin(t + q.phase) * 0.35
-      const ry = q.rest.y + Math.sin(t * 1.3 + q.phase * 2) * 0.35
+      const dr = 1 + clear * 1.6
+      const rx = q.rest.x + Math.sin(t + q.phase) * 0.35 * dr + Math.sin(time * 0.31 + q.phase * 3) * 0.5 * clear
+      const ry = q.rest.y + Math.sin(t * 1.3 + q.phase * 2) * 0.35 * dr + Math.sin(time * 0.23 + q.phase * 5) * 0.3 * clear
       const rz = q.rest.z
 
-      if (s > 0.02) {
+      if (s > 0.02 && !hold) {
         // spinta radiale dal centro dello schermo verso i bordi
         tmp.set(sp.position.x, sp.position.y, 0)
         if (tmp.lengthSq() < 1e-4) tmp.set(q.rnd.x, q.rnd.y, 0)
@@ -234,7 +243,7 @@ export function createFog() {
       q.vel.multiplyScalar(damp)
       sp.position.addScaledVector(q.vel, dt)
 
-      if (s < 0.05) {
+      if (s < 0.05 || hold) {
         sp.position.x += (rx - sp.position.x) * pull
         sp.position.y += (ry - sp.position.y) * pull
         sp.position.z += (rz - sp.position.z) * pull

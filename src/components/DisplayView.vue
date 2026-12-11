@@ -62,7 +62,8 @@ function onFine() {
   <div :key="runKey" class="wrap" :class="{ fade: runKey > 0 }">
     <Stadio1 v-if="stage === 1" :net="net" :code="code" :voice="voice" @done="onDone" />
     <Stadio2 v-else :net="net" :code="code" :voice="voice" :stop-at="stopAt" :direct3="direct3" @fine="onFine" />
-    <Subtitles :voice="voice" />
+    <!-- nello stadio 1 le righe del narratore sono testi fluttuanti (FloatingLines dentro Stadio1) -->
+    <Subtitles v-if="stage !== 1" :voice="voice" />
   </div>
 </template>
 
