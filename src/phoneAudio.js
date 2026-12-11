@@ -110,7 +110,7 @@ export function createPhoneAudio(net, hooks = {}) {
     ctx = null
   }
 
-  async function play(id, from, to, n) {
+  async function play(id, from, to, n, muted = false) {
     if (!vociById[id] || !ctx) return
     stop()
     const req = { id, t0: performance.now() }
@@ -123,6 +123,7 @@ export function createPhoneAudio(net, hooks = {}) {
       const src = ctx.createBufferSource()
       const gain = ctx.createGain()
       src.buffer = buf
+      if (muted) gain.gain.value = 0 // l'audio esce dalle casse del PC
       src.connect(gain)
       gain.connect(ctx.destination)
       const c = { id, src, gain }

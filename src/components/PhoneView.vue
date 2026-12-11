@@ -73,7 +73,7 @@ const nowPlaying = computed(() => {
 const lookScreen = computed(() => phase.value === 'stadio1' && hint.value.startsWith('Non soffiare'))
 const listening = computed(() => phase.value !== 'stadio1' && (playingId.value !== null || hint.value.startsWith('Ascolta')))
 net.on('play', (m) => {
-  if (typeof m.id === 'string' && !ended.value) audio.play(m.id, Number(m.from), Number(m.to), Number.isFinite(Number(m.n)) && m.n !== null ? Number(m.n) : undefined)
+  if (typeof m.id === 'string' && !ended.value) audio.play(m.id, Number(m.from), Number(m.to), Number.isFinite(Number(m.n)) && m.n !== null ? Number(m.n) : undefined, m.muted === true)
 })
 net.on('stop', () => audio.stop())
 let fake = false // debug: senza microfono

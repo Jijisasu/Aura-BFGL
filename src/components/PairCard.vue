@@ -1,7 +1,14 @@
 <script setup>
-import { ref, onMounted } from 'vue'
+import { ref, onMounted, onUnmounted } from 'vue'
 import QRCode from 'qrcode'
 import Logo from './Logo.vue'
+
+// l'audio esce dalle casse del PC solo dopo un clic sulla pagina (regola del browser)
+const audioOk = ref(!!navigator.userActivation?.hasBeenActive)
+const unlock = () => (audioOk.value = true)
+window.addEventListener('pointerdown', unlock)
+window.addEventListener('keydown', unlock)
+onUnmounted(() => { window.removeEventListener('pointerdown', unlock); window.removeEventListener('keydown', unlock) })
 
 // QR e codice per abbinare il telefono.
 //  - entry: FASE 01 "Ingresso e sincronizzazione": logo (che contiene gia' il titolo), QR e "Scansiona per entrare" (nessuna scheda).
@@ -32,6 +39,7 @@ onMounted(() => {
       <div v-else class="qrph"></div>
       <p class="label">Scansiona per entrare</p>
       <div class="code">{{ code }}</div>
+      <button v-if="!audioOk" class="audio-on" type="button" @click="audioOk = true">Clicca per attivare l'audio</button>
       <small v-if="everPaired" role="status">Telefono disconnesso</small>
     </template>
   </div>
@@ -45,6 +53,8 @@ onMounted(() => {
 </template>
 
 <style scoped>
+.audio-on { margin-top: 1.2rem; font: inherit; font-family: var(--font-ui); letter-spacing: 0.12em; text-transform: uppercase; font-size: 0.8rem; padding: 0.7em 1.4em; border-radius: 999px; border: 1px solid currentColor; background: transparent; color: inherit; cursor: pointer; animation: audio-pulse 1.6s ease-in-out infinite; }
+@keyframes audio-pulse { 50% { opacity: 0.45; } }
 .entry {
   position: absolute;
   inset: 0;

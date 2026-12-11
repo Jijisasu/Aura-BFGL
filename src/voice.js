@@ -34,7 +34,8 @@ export function segmentSpan(clip, i) {
 
 export function createVoice(net, { debug = false } = {}) {
   // `params`: valori modificabili dal pannello debug (oggetto semplice, non reattivo)
-  const params = { localAudio: debug, offset: subtitleOffset }
+  const params = { localAudio: true, offset: subtitleOffset } // audio dalle casse del PC (serve un clic sulla pagina)
+  const screenOn = () => params.localAudio && (navigator.userActivation ? navigator.userActivation.hasBeenActive : true)
   // `state`: cio' che mostra il componente Subtitles
   const state = reactive({ id: null, line: null })
   let cur = null // { id, clip, t0, late, resolve, el, lineIdx, from, to, n, seg, elTimer }
@@ -129,9 +130,9 @@ export function createVoice(net, { debug = false } = {}) {
       syncSkippable()
       if (seg >= 0) {
         const r = (x) => Math.round(x * 1000) / 1000
-        net.send({ t: 'play', id, from: r(span.from), to: r(span.to), n })
-      } else net.send({ t: 'play', id })
-      if (params.localAudio) {
+        net.send({ t: 'play', id, from: r(span.from), to: r(span.to), n, muted: screenOn() })
+      } else net.send({ t: 'play', id, muted: screenOn() })
+      if (screenOn()) {
         try {
           const el = new Audio('/audio/' + clip.file)
           const c = cur
@@ -198,7 +199,7 @@ export function createVoice(net, { debug = false } = {}) {
   // debug: pannello Tweakpane
   function addToPane(pane) {
     const f = pane.addFolder({ title: 'Voci' })
-    f.addBinding(params, 'localAudio', { label: 'Audio anche sullo schermo' })
+    f.addBinding(params, 'localAudio', { label: 'Audio dalle casse del PC' })
     f.addBinding(params, 'offset', { label: 'Offset sottotitoli (s)', min: -2, max: 2, step: 0.05 })
     f.addButton({ title: 'Salta la voce' }).on('click', skip)
     return f
