@@ -36,7 +36,7 @@ import { vociById } from '../content/voci.js'
 //   - CHIUSURA (fase 5): quando la sua clip e' finita e passano chiusura.closeDelay secondi (o dal pulsante debug)
 //     emette 'chiusura': Stadio2 fa la risalita luminosa (con la voce 'chiusura') e DisplayView resetta tutto.
 const props = defineProps({ net: Object, voice: Object, scene: Object, pane: Object })
-const emit = defineEmits(['chiusura'])
+const emit = defineEmits(['chiusura', 'musica'])
 
 const debug = new URLSearchParams(location.search).has('debug')
 const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false
@@ -275,6 +275,11 @@ let scReached = false // Santa Chiara ha parlato (una volta sola)
 let scT = 0 // secondi dall'inizio dell'intensificazione
 let scSpeaking = false // suona la clip di Santa Chiara
 let scSpeechT = 0 // secondi di parlato (fa crescere la pulsazione dell'aureola)
+// avvicinamento finale (vedi santaChiara.approach): active = la camera si sta muovendo, done = e' arrivata
+const appr = { active: false, done: false, t: 0, x0: 0, z0: 0, yaw0: 0, pitch0: 0, x1: 0, z1: 0, yaw1: 0, pitch1: 0 }
+let apprResolve = null
+const apprPromise = new Promise((r) => (apprResolve = r))
+const approachStarted = () => appr.active || appr.done
 let pulsePh = 0 // fase della pulsazione
 let closeTimer = 0
 let closing = false
@@ -288,8 +293,8 @@ function requestClose() {
 function sendState() {
   const net = props.net
   if (closing) return // dalla chiusura in poi la fase la gestisce Stadio2 ('fine')
-  net.send({ t: 'phase', phase: scReached ? 'santa-chiara' : 'stadio3' })
-  net.send({ t: 'hint', text: scReached ? 'Guarda lo schermo' : fraseInviata ? fraseTelefono : 'Illumina le suore e raggiungi Santa Chiara' })
+  net.send({ t: 'phase', phase: approachStarted() ? 'santa-chiara' : 'stadio3' })
+  net.send({ t: 'hint', text: approachStarted() ? 'Guarda lo schermo' : scReached ? 'Santa Chiara ti parla' : fraseInviata ? fraseTelefono : 'Illumina le suore e raggiungi Santa Chiara' })
   net.send({ t: 'found', count: found })
 }
 const stopPeer = watch(peer, (v) => v && sendState())
@@ -511,7 +516,7 @@ function frame(dt, time) {
     const u = 1 - recoverT / Math.max(0.05, p.recenterSeconds)
     st = 0.3 + (st - 0.3) * easeIO(u)
   }
-  {
+  if (!appr.active && !appr.done) {
     const r = smoothDamp(yaw, yaw + wrapAngle(tYaw - yaw), yawVel, st, dt)
     yaw = wrapAngle(r[0])
     yawVel = r[1]
@@ -520,7 +525,8 @@ function frame(dt, time) {
     pitchVel = q[1]
   }
 
-  walkStep(dt, baseYaw + yaw)
+  if (appr.active) approachStep(dt)
+  else if (!appr.done) walkStep(dt, baseYaw + yaw)
 
   // la posa (con il dondolio) la imposta scene.update: qui si sposta sul piano XZ; quota fissa (+ ondeggiamento)
   camera.position.x += px - startPos.x
@@ -596,10 +602,10 @@ function frame(dt, time) {
 function triggerSanta() {
   scReached = true
   scT = 0
+  emit('musica', 'D') // la musica passa alla sezione di Santa Chiara e del finale
   const net = props.net
-  net.send({ t: 'hint', text: 'Guarda lo schermo' })
+  net.send({ t: 'hint', text: 'Santa Chiara ti parla' }) // si continua a camminare: la fase 'santa-chiara' arriva solo all'avvicinamento
   net.send({ t: 'vibrate', pattern: [80, 40, 80] })
-  net.send({ t: 'phase', phase: 'santa-chiara' })
   playSanta()
 }
 
@@ -611,11 +617,60 @@ async function playSanta() {
   const completed = await props.voice.play('santa-chiara')
   scSpeaking = false
   if (unmounted || closing || !completed) return
+  startApproach() // se non e' gia' partito (clip saltata) la camera va subito davanti a lei
+  await apprPromise
+  if (unmounted || closing) return
   closeTimer = setTimeout(requestClose, chiusura.closeDelay * 1000)
+}
+
+// la camera va, con andamento dolce, al punto fisso davanti a Santa Chiara e si gira verso il suo volto; joystick e sguardo del telefono
+// sono ignorati e il telefono passa alla pagina "Guarda lo schermo"
+function startApproach() {
+  if (appr.active || appr.done) return
+  const a = santaChiara.approach
+  appr.active = true
+  appr.t = 0
+  appr.x0 = px
+  appr.z0 = pz
+  appr.yaw0 = yaw
+  appr.pitch0 = pitch
+  appr.x1 = sc.feet.x
+  appr.z1 = sc.feet.z - a.distance // la navata e' verso -Z
+  const eyeY = eyeAt(appr.z1, camera.position.y)
+  const dx = sc.feet.x - appr.x1
+  const dz = sc.feet.z - appr.z1
+  const dy = sc.feet.y + a.lookY - eyeY
+  appr.yaw1 = appr.yaw0 + wrapAngle(Math.atan2(-dx, -dz) - baseYaw - appr.yaw0)
+  appr.pitch1 = Math.atan2(dy, Math.hypot(dx, dz)) - basePitch
+  stickX = stickY = 0
+  const net = props.net
+  net.send({ t: 'phase', phase: 'santa-chiara' })
+  net.send({ t: 'hint', text: 'Guarda lo schermo' })
+  net.send({ t: 'vibrate', pattern: [60, 40, 60, 40, 120] })
+}
+function approachStep(dt) {
+  appr.t += dt
+  const u = easeIO(appr.t / Math.max(0.2, santaChiara.approach.seconds))
+  px = appr.x0 + (appr.x1 - appr.x0) * u
+  pz = appr.z0 + (appr.z1 - appr.z0) * u
+  yaw = tYaw = appr.yaw0 + (appr.yaw1 - appr.yaw0) * u
+  pitch = tPitch = appr.pitch0 + (appr.pitch1 - appr.pitch0) * u
+  yawVel = pitchVel = vx = vz = 0
+  bobAmp *= Math.exp(-8 * dt)
+  if (appr.t >= santaChiara.approach.seconds) {
+    appr.active = false
+    appr.done = true
+    apprResolve?.()
+  }
 }
 
 function santaChiaraStep(dt) {
   const d = santaChiara
+  // ultimi secondi della sua clip: parte l'avvicinamento
+  if (scSpeaking && !approachStarted() && props.voice.playing === 'santa-chiara') {
+    const rem = props.voice.remaining
+    if (rem !== null && rem <= d.approach.lead) startApproach()
+  }
   if (!scReached && Math.hypot(px - sc.feet.x, pz - sc.feet.z) <= sp.speakDistance) triggerSanta()
   if (scReached) scT += dt
   const idle = d.idleLevel
@@ -654,6 +709,8 @@ if (debug)
   window.__s3 = {
     nuns,
     sc,
+    appr,
+    startApproach,
     pops,
     popView,
     teleport(x, z) {
@@ -687,6 +744,7 @@ function updateVignette() {
 
 // --- input ---
 function onLook(m) {
+  if (approachStarted()) return
   const y = Number(m.yaw)
   const pt = Number(m.pitch)
   if (!Number.isFinite(y) || !Number.isFinite(pt)) return
@@ -703,6 +761,7 @@ function onLook(m) {
 // il telefono ha preso la sua posizione attuale come "avanti": la vista torna dolcemente verso il palco (yaw 0, pitch 0)
 // senza salti (l'orientamento visibile insegue il bersaglio con smorzamento lento all'inizio)
 function onRecenter() {
+  if (approachStarted()) return
   tYaw = yaw + wrapAngle(0 - yaw)
   tPitch = 0
   yawVel = pitchVel = 0
@@ -710,6 +769,7 @@ function onRecenter() {
 }
 
 function onMove(m) {
+  if (approachStarted()) return
   const x = Number(m.x)
   const y = Number(m.y)
   if (!Number.isFinite(x) || !Number.isFinite(y)) return
@@ -764,6 +824,11 @@ watch(
     folder = pn.addFolder({ title: 'Stadio 3' })
     folder.addBinding(p, 'walkSpeed', { label: 'Velocità camminata (m/s)', min: 0.5, max: 6, step: 0.1 })
     folder.addBinding(sp, 'speakDistance', { label: 'Distanza parlata S. Chiara (m)', min: 1, max: 12, step: 0.5 })
+    folder.addBinding(santaChiara.approach, 'lead', { label: 'S. Chiara: avvicinamento negli ultimi (s)', min: 1, max: 15, step: 0.5 })
+    folder.addBinding(santaChiara.approach, 'seconds', { label: 'S. Chiara: durata avvicinamento (s)', min: 1, max: 8, step: 0.5 })
+    folder.addBinding(santaChiara.approach, 'distance', { label: 'S. Chiara: distanza finale (m)', min: 0.8, max: 4, step: 0.1 })
+    folder.addBinding(santaChiara.approach, 'lookY', { label: 'S. Chiara: altezza sguardo (m)', min: 0.8, max: 2.4, step: 0.05 })
+    folder.addButton({ title: 'Avvicinamento a Santa Chiara' }).on('click', () => startApproach())
     folder.addBinding(p, 'gyroSensitivity', { label: 'Sensibilità', min: 0.2, max: 3, step: 0.05 })
     folder.addBinding(p, 'beamAngleDeg', { label: 'Angolo fascio (°)', min: 5, max: 40, step: 0.5 })
     folder.addBinding(p, 'lookSmooth', { label: 'Fluidità sguardo (s)', min: 0.02, max: 0.5, step: 0.01 })

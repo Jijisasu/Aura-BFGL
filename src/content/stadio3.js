@@ -60,6 +60,11 @@ export const santaChiara = {
   haloInnerR: 0.3,
   placeholderPosition: [0, 0.9, -16.5],
   speakDistance: 4, // m (orizzontali): entro questa distanza si illumina e parla
+  // AVVICINAMENTO FINALE: mentre parla si puo' continuare a camminare. Negli ultimi `lead` secondi della sua clip (o subito se
+  // si preme "Salta") il telefono perde joystick e sguardo e la camera, in `seconds` secondi con andamento dolce, va e si gira
+  // verso un punto fisso davanti a lei: `distance` metri dai suoi piedi (verso la navata), occhio alla quota della navata
+  // sul palco; guarda il suo volto/aureola a `lookY` metri sopra i suoi piedi
+  approach: { lead: 4, seconds: 3.5, distance: 1.6, lookY: 1.95 },
   idleLevel: 0.2, // livello di bagliore/luce/aureola prima di parlare (0..1): fioco ma ancora rintracciabile al buio
   intensifySeconds: 1.5, // tempo per salire da idleLevel a 1
   scale: 1.15, // rispetto alla suora

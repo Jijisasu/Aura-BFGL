@@ -241,5 +241,9 @@ export function createVoice(net, { debug = false } = {}) {
     get playing() {
       return cur?.id ?? null
     },
+    // secondi che mancano alla fine della clip che suona (null se non suona nulla)
+    get remaining() {
+      return cur ? cur.to - clock() : null
+    },
   }
 }

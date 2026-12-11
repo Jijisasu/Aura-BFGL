@@ -48,19 +48,50 @@ const skippable = ref(false)
 net.on('skippable', (m) => {
   skippable.value = !!m.on
 })
-function vibrate(pattern) {
-  try {
-    // il browser blocca la vibrazione finche' non si e' toccata la pagina (e lo segnala come errore in console)
-    if (navigator.userActivation && !navigator.userActivation.hasBeenActive) return
-    navigator.vibrate?.(pattern)
-  } catch {}
+// VIBRAZIONE. Un solo punto di accesso: buzz(pattern, perche'). Si chiama (a) LOCALMENTE a ogni tocco (la chiamata dentro il
+// gestore del tocco e' il caso piu' sicuro per Chrome Android) e (b) quando il display chiede attenzione ({t:'vibrate', pattern}).
+// Chrome Android richiede un tocco precedente sulla pagina (attivazione "sticky", la dà INIZIA) e blocca la vibrazione con la
+// scheda in secondo piano o a schermo spento. Molti telefoni la disattivano anche con la modalita' silenziosa / Non disturbare o
+// con "vibrazione al tocco" spenta nelle impostazioni di Android; iOS Safari NON supporta navigator.vibrate (nessuna vibrazione).
+const PAT = {
+  tap: [25], // pulsanti generici (Salta, Stabilizza, Tocca per usare il movimento)
+  inizia: [40, 40, 90], // INIZIA
+  joy: [18], // inizio del joystick
+  swipeStart: [12], // il dito si posa sull'area di swipe
+  swipe: [35], // ogni swipe rilasciato
+  blowStart: [30], // si comincia a soffiare
+  blowDone: [70, 40, 70], // soffio completato
+  test: [200, 100, 200], // pulsante "Prova vibrazione" (?debug)
 }
+const canVibrate = typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function'
+const buzzInfo = ref(canVibrate ? 'pronta' : 'navigator.vibrate non disponibile (iOS?)')
+let touched = false // c'e' gia' stato un tocco sulla pagina (i messaggi del display prima di allora non possono vibrare)
+if (typeof window !== 'undefined') window.addEventListener('pointerdown', () => (touched = true), { capture: true, passive: true })
+function buzz(pattern = PAT.tap, why = '') {
+  const pat = (Array.isArray(pattern) ? pattern : [pattern]).map((n) => Math.max(0, Math.round(Number(n) || 0)))
+  let ret = 'non chiamata'
+  try {
+    const active = navigator.userActivation ? navigator.userActivation.hasBeenActive : touched
+    if (canVibrate && (touched || active)) ret = navigator.vibrate(pat)
+    else if (canVibrate) ret = 'saltata: nessun tocco ancora'
+    else ret = 'API assente'
+  } catch (e) {
+    ret = 'errore: ' + (e?.message || e)
+  }
+  if (debug) {
+    buzzInfo.value = `${why || 'buzz'} [${pat.join(',')}] -> ${ret}`
+    console.info('[vibrazione]', why || 'buzz', JSON.stringify(pat), 'ritorno:', ret, '| attivazione:', navigator.userActivation?.hasBeenActive, '| visibile:', document.visibilityState)
+  }
+  return ret
+}
+const vibrate = (pattern) => buzz(pattern, 'display')
 // vibrazione breve quando serve un'azione: compare l'area di swipe (fase A) o comincia la fase veloce (B)
 watch(
   () => (swipeNeeded.value ? (fastMode.value ? 'B' : 'A') : ''),
-  (v) => v && vibrate(v === 'B' ? [60, 40, 60] : [70])
+  (v) => v && buzz(v === 'B' ? [60, 40, 60] : [70], 'area swipe ' + v)
 )
 function salta() {
+  buzz(PAT.tap, 'Salta')
   if (!skippable.value) return
   net.send({ t: 'salta' })
   skippable.value = false // nasconde subito; il display lo riaccende se resta altro da saltare
@@ -108,6 +139,16 @@ net.on('stop', () => audio.stop())
 let fake = false // debug: senza microfono
 const fakeLevel = ref(0)
 const shownLevel = ref(0)
+// soffio: locale sul telefono (inizio e fine; stadio 1)
+let blowing = false
+watch(shownLevel, (l) => {
+  if (phase.value !== 'stadio1') return
+  if (!blowing && l > 0.25) {
+    blowing = true
+    buzz(PAT.blowStart, 'inizio soffio')
+  } else if (blowing && l < 0.08) blowing = false
+})
+watch(lookScreen, (v) => v && buzz(PAT.blowDone, 'soffio completato'))
 
 let mic = null
 let timer = 0
@@ -146,6 +187,7 @@ function stopAll() {
 const wait = (ms) => new Promise((r) => setTimeout(r, ms))
 
 async function onStart() {
+  buzz(PAT.inizia, 'INIZIA')
   if (starting.value || started.value) return
   starting.value = true
   error.value = ''
@@ -187,6 +229,7 @@ async function onStart() {
 
 // Debug: senza microfono, invia il livello dello slider
 function startFake() {
+  buzz(PAT.inizia, 'Avvia senza microfono')
   fake = true
   try {
     audio.attach(new (window.AudioContext || window.webkitAudioContext)())
@@ -235,7 +278,10 @@ net.on('seen', (m) => {
 })
 net.on('found', (m) => {
   const v = Number(m.count)
-  if (Number.isFinite(v)) found.value = Math.min(6, Math.max(0, Math.round(v)))
+  if (!Number.isFinite(v)) return
+  const n = Math.min(6, Math.max(0, Math.round(v)))
+  if (n > found.value) buzz([90, 50, 90], 'suora trovata') // anche se il display non manda 'vibrate'
+  found.value = n
 })
 net.on('speed', (m) => {
   const v = Number(m.value)
@@ -257,7 +303,9 @@ function endSession() {
 
 net.on('phase', (m) => {
   if (ended.value) return
+  const changed = phase.value !== m.phase
   phase.value = m.phase
+  if (changed) buzz(m.phase === 'fine' ? [150, 80, 150, 80, 400] : m.phase === 'santa-chiara' ? [60, 40, 60, 40, 120] : [50, 40, 50], 'fase ' + m.phase)
   if (m.phase === 'fine') {
     skippable.value = false
     return endSession()
@@ -291,6 +339,7 @@ function flushDrag() {
 
 function onDown(e) {
   if (ptrId !== null) return
+  buzz(PAT.swipeStart, 'swipe: dito giu')
   ptrId = e.pointerId
   e.currentTarget.setPointerCapture?.(e.pointerId)
   touching.value = true
@@ -321,6 +370,7 @@ function onUp(e) {
   const stale = b ? e.timeStamp - b.t > 80 : true
   const v = dt > 0 && !stale ? (b.x - a.x) / dt : 0
   net.send({ t: 'swipe', v: Math.round(v * 1000) / 1000 })
+  buzz(PAT.swipe, 'swipe rilasciato')
   samples = []
 }
 
@@ -357,7 +407,7 @@ let prevRawYaw = null
 let yawUnwrapped = 0
 
 function sendLook(yaw, pitch, force = false) {
-  if (!inStage3.value) return // il giroscopio puo' essere gia' attivo (INIZIA) ma lo sguardo serve solo nello stadio 3
+  if (!lanternOn.value) return // il giroscopio puo' essere gia' attivo (INIZIA) ma lo sguardo serve solo nello stadio 3
   const now = performance.now()
   if (!force) {
     const dt = now - lastLookAt
@@ -400,7 +450,7 @@ function processLook() {
 
 function lookLoop() {
   lookRaf = requestAnimationFrame(lookLoop)
-  if (inStage3.value) processLook()
+  if (lanternOn.value) processLook()
 }
 
 function stopGyro() {
@@ -456,6 +506,7 @@ function attachGyro(withFallback) {
 // Ripiego (nello stadio 3, se il giroscopio non e' stato concesso con INIZIA): gesto dell'utente, il permesso va chiesto
 // qui dentro (prima di qualunque altro await)
 async function onStartLook() {
+  buzz(PAT.tap, 'Tocca per usare il movimento')
   if (lookStarting.value) return
   lookStarting.value = true
   lookNote.value = ''
@@ -472,6 +523,7 @@ async function onStartLook() {
 // "Stabilizza": la posizione attuale diventa "dritto davanti". Si avvisa il display ({t:'recenter'}), che riallinea
 // la vista verso il palco in ~0,8 s, poi si invia lo sguardo azzerato.
 function recenter() {
+  buzz(PAT.tap, 'Stabilizza')
   net.send({ t: 'recenter' })
   if (lookMode.value === 'gyro') {
     if (haveReading) {
@@ -553,6 +605,7 @@ function stickUpdate(e) {
 }
 function onStickDown(e) {
   if (stickPtr !== null) return
+  buzz(PAT.joy, 'joystick')
   stickPtr = e.pointerId
   e.currentTarget.setPointerCapture?.(e.pointerId)
   const r = e.currentTarget.getBoundingClientRect()
@@ -583,7 +636,7 @@ function onStickUp(e) {
 
 // la lanterna (joystick, Stabilizza, zona dello sguardo) sparisce quando si raggiunge Santa Chiara: il joystick si rilascia
 watch(lanternOn, (on) => {
-  if (on) vibrate([40])
+  if (on) buzz([40], 'lanterna')
   else {
     stickPtr = null
     stickOn.value = false
@@ -598,7 +651,10 @@ watch(lanternOn, (on) => {
 })
 
 // Debug: swipe con i pulsanti (per provare con il mouse)
-const testSwipe = (v) => net.send({ t: 'swipe', v })
+const testSwipe = (v) => {
+  buzz(PAT.swipe, 'swipe finto')
+  net.send({ t: 'swipe', v })
+}
 
 onBeforeUnmount(() => {
   document.removeEventListener('visibilitychange', onVisible)
@@ -754,6 +810,10 @@ onBeforeUnmount(() => {
       <!-- "Salta": voce che suona o testo che si scrive sul display -->
       <button v-if="skippable" class="salta" :class="{ top: lanternOn }" type="button" @click="salta">Salta ›</button>
 
+      <button v-if="debug" class="buzztest" type="button" @click="buzz(PAT.test, 'Prova vibrazione')">
+        Prova vibrazione <small>{{ buzzInfo }}</small>
+      </button>
+
       <label v-if="debug && !inStage2" class="slider">
         livello finto: {{ fakeLevel.toFixed(2) }}
         <input v-model.number="fakeLevel" type="range" min="0" max="1" step="0.01" />
@@ -775,6 +835,27 @@ onBeforeUnmount(() => {
   color: #2f3943;
   text-align: center;
   font-family: var(--font-ui);
+}
+.buzztest {
+  position: absolute;
+  top: calc(env(safe-area-inset-top) + 62px);
+  right: 6px;
+  z-index: 5;
+  padding: 6px 10px;
+  border: 1px solid currentColor;
+  border-radius: 999px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 0.7rem;
+  text-align: right;
+  max-width: 108px;
+}
+.buzztest small {
+  display: block;
+  opacity: 0.7;
+  font-size: 0.6rem;
+  word-break: break-word;
 }
 .status {
   position: absolute;

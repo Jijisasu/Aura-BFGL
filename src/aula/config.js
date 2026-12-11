@@ -105,8 +105,6 @@ export const aulaConfig = {
       ferro: '/models/finali/ferro_ostie.glb',
       gomitolo: '/models/finali/gomitolo_ago.glb',
       spezie: '/models/finali/spezie.glb',
-      // nuovo tamburo (solo geometria e materiale: sostituiscono quelli del nodo ruota_drum di aula_L2)
-      drum: '/models/finali/ruota_rotante.glb',
     },
     // livello 01: luce neutra e chiara (la superficie) e nebbia chiara
     l1: { background: 0xc8d1db, fog: { color: 0xc8d1db, density: 0.012 }, hemi: 1.1, sun: 1.7 },

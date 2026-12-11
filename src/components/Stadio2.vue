@@ -34,7 +34,7 @@ import { BLOOM_LAYER } from '../aula/bloom.js'
 // OGGETTI (fase A): dopo il giro l'oggetto esce dallo scomparto e fluttua al centro dello schermo finche' suona la clip della
 // suora, poi rientra (tuning.float); il prossimo swipe e' accettato solo a oggetto rientrato.
 const props = defineProps({ net: Object, code: String, voice: Object, music: Object, stopAt: Number, direct3: Boolean })
-// 'musica': 'B' (terza stanza: crossfade alla traccia 2) | 'off' (inizia il bianco finale: la musica sfuma)
+// 'musica': 'C' (terza stanza) | 'D' (Santa Chiara raggiunta) | 'off' (inizia il bianco finale: la musica sfuma)
 const emit = defineEmits(['fine', 'musica'])
 
 const query = new URLSearchParams(location.search)
@@ -350,7 +350,7 @@ async function swapToNight() {
   finita.value = true
   stage3.value = true
   revealT = 0
-  emit('musica', 'B')
+  emit('musica', 'C')
   sendState()
   props.net.send({ t: 'vibrate', pattern: [100, 50, 100, 50, 200] })
 }
@@ -787,7 +787,7 @@ async function buildNight3() {
   setupMoonRoom()
   revealT = 0
   stage3.value = true
-  emit('musica', 'B')
+  emit('musica', 'C')
 }
 
 async function build() {
@@ -1022,7 +1022,7 @@ onBeforeUnmount(() => {
     <div ref="fogEl" class="layer"></div>
 
     <div ref="vignetteEl" class="layer vignette"></div>
-    <Stadio3 v-if="stage3 && sceneRef" :net="net" :voice="voice" :scene="sceneRef" :pane="paneRef" @chiusura="startRise" />
+    <Stadio3 v-if="stage3 && sceneRef" :net="net" :voice="voice" :scene="sceneRef" :pane="paneRef" @chiusura="startRise" @musica="(k) => emit('musica', k)" />
 
     <!-- badge del livello (2 = sottosuolo, 3 = eco) e, a destra, contatore dei giri -->
     <LevelBadge tone="dark">{{ stage3 ? "Livello 03 · L'Eco" : 'Livello 02 · Sottosuolo' }}</LevelBadge>

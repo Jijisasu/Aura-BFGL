@@ -42,61 +42,17 @@ async function buildL1() {
   return { root, kind: 'model', extras: {} }
 }
 
-// Sostituisce SOLO geometria e materiale del tamburo con quelli di ruota_rotante.glb (nodo ruota_drum): il nodo (posizione,
-// rotazione, figli = oggetti) resta quello di aula_L2. Il nuovo mesh ha la stessa origine locale e le stesse dimensioni del vecchio
-// (+-0,45 x +-0,65 x +-0,45 m, centro nell'origine del nodo). Se il file manca o non e' valido si tiene il tamburo vecchio.
-function firstMesh(o) {
-  let m = null
-  o?.traverse((c) => {
-    if (!m && c.isMesh) m = c
-  })
-  return m
-}
-function swapDrumMesh(drum, newRoot) {
-  try {
-    const dst = firstMesh(drum)
-    const src = firstMesh(newRoot?.getObjectByName('ruota_drum') || newRoot)
-    if (!dst || !src) return
-    src.geometry.computeBoundingBox()
-    dst.geometry.computeBoundingBox()
-    const a = src.geometry.boundingBox
-    const b = dst.geometry.boundingBox
-    const d = a.min.distanceTo(b.min) + a.max.distanceTo(b.max)
-    if (d > 0.05) {
-      // origine/scala diversa: si allinea il centro e l'altezza della nuova geometria a quella vecchia
-      const ca = a.getCenter(new THREE.Vector3())
-      const cb = b.getCenter(new THREE.Vector3())
-      const sa = a.getSize(new THREE.Vector3())
-      const sb = b.getSize(new THREE.Vector3())
-      const k = sb.y / Math.max(1e-6, sa.y)
-      src.geometry.translate(-ca.x, -ca.y, -ca.z)
-      src.geometry.scale(k, k, k)
-      src.geometry.translate(cb.x, cb.y, cb.z)
-    }
-    const oldGeo = dst.geometry
-    const oldMats = Array.isArray(dst.material) ? dst.material : [dst.material]
-    dst.geometry = src.geometry
-    dst.material = src.material
-    oldGeo.dispose()
-    for (const m of oldMats) {
-      for (const v of Object.values(m)) if (v && v.isTexture) v.dispose()
-      m.dispose()
-    }
-    console.info('[modelli] tamburo sostituito con ruota_rotante.glb')
-  } catch (e) {
-    console.warn('[modelli] ruota_rotante.glb non utilizzabile, resta il tamburo vecchio:', e?.message || e)
-  }
-}
+// NOTA: il tamburo e le pareti interne della nicchia sono quelli di aula_L2.glb (versione con UV corrette, niente texture strecciate).
+// In passato qui si sostituiva la mesh di ruota_drum con quella di ruota_rotante.glb, ma quel file ha ancora le UV vecchie: scambio tolto.
 
 // ---------------- Livello 02: aula_L2 + polvere + ruota con gli oggetti ----------------
 async function buildL2() {
-  const [root, dust, ferro, gomitolo, spezie, newDrum] = await Promise.all([
+  const [root, dust, ferro, gomitolo, spezie] = await Promise.all([
     loadGlb(U.L2),
     loadGlb(U.L2points),
     loadGlb(U.ferro),
     loadGlb(U.gomitolo),
     loadGlb(U.spezie),
-    loadGlb(U.drum),
   ])
   if (!root) return null
   fixMaterials(root)
@@ -113,7 +69,6 @@ async function buildL2() {
   const drum = root.getObjectByName('ruota_drum')
   if (drum) {
     extras.drum = drum
-    swapDrumMesh(drum, newDrum)
     const w = aulaConfig.finali.wheel
     const src = [ferro, gomitolo, spezie]
     src.forEach((obj, i) => {

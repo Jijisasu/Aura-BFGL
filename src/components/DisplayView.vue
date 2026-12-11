@@ -23,7 +23,7 @@ const voice = shallowRef(createVoice(net.value, { debug: new URLSearchParams(loc
 // Musica di sottofondo (src/music.js): una sola per tutta la durata della pagina, sempre sotto le voci
 const music = createMusic()
 watch(() => voice.value.state.id, (id) => music.setDucked(id !== null), { immediate: true })
-// la traccia A parte quando il telefono preme INIZIA (la rete cambia a ogni reset: si riaggancia)
+// la sezione A (introduzione + stadio 1) parte quando il telefono preme INIZIA (la rete cambia a ogni reset: si riaggancia)
 let offInizia = null
 watch(
   net,
@@ -52,7 +52,8 @@ const direct3 = ref(dbgStage === '3' || dbgStage === '4')
 const stopAt = ref(aulaConfig.stopFraction)
 const runKey = ref(0) // cambia a ogni reset: rimonta tutto da zero
 // debug: senza INIZIA (?debug&scena=aula o ?debug&stadio=2) la musica parte subito
-if (query.has('debug') && (query.get('scena') === 'aula' || dbgStage === '2')) music.scene('A')
+if (query.has('debug') && (query.get('scena') === 'aula' || dbgStage === '2')) music.scene(dbgStage === '2' ? 'B' : 'A')
+if (query.has('debug')) window.__music = music // solo prove
 function onMusica(k) {
   music.scene(k)
 }
@@ -60,12 +61,13 @@ function onMusica(k) {
 function onDone(info) {
   if (typeof info?.stopAt === 'number') stopAt.value = info.stopAt
   stage.value = 2
+  music.scene('B') // stadio 2: seconda sezione di Spiegel im Spiegel
 }
 
 // Reset dell'installazione: il telefono ha gia' ricevuto phase 'fine' (e si e' disconnesso). Si chiude la vecchia
 // stanza, si genera un nuovo codice (salvato in sessionStorage), ci si riconnette e si torna alla FASE 01.
 function onFine() {
-  music.reset() // la musica e' gia' sfumata al bianco: si riparte dalla traccia A con la sessione successiva
+  music.reset() // la musica e' gia' sfumata al bianco: si riparte dalla sezione A con la sessione successiva
   voice.value.dispose()
   net.value.close()
   const next = randomCode()

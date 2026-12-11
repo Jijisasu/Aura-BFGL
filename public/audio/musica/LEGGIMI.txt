@@ -1,14 +1,26 @@
-MUSICA DI SOTTOFONDO (facoltativa)
+MUSICA DI SOTTOFONDO
 
-Metti qui due file MP3 con questi nomi ESATTI:
+Brani d'origine (NON sono nel progetto: Hildegard pesa 70 MB e Cloudflare accetta file statici fino a 25 MB):
+  Arvo Part - "Spiegel im Spiegel" (violoncello)       10 min 27 s, 10 MB
+  Hildegard von Bingen - "Canticles"                   72 min 55 s, 70 MB
+Restano nella tua cartella Audio. Nel progetto ci sono solo i 4 tratti usati, in m4a/AAC (Chrome, Edge, Safari), 15,7 MB in tutto:
 
-  fase1-2.mp3   suona durante l'introduzione, lo stadio 1 e lo stadio 2
-  fase3.mp3     suona nello stadio 3 e nel finale (dissolvenza incrociata di 4 secondi dalla prima)
+  A-intro-stadio1.m4a           Spiegel da 0:04 a 3:04    introduzione + stadio 1   (180 s, 2,9 MB)
+  B-stadio2.m4a                 Spiegel da 5:00 a 8:40    stadio 2, la ruota        (220 s, 3,6 MB)
+  C-stadio3.m4a                 Hildegard da 0:00 a 7:46  stadio 3, notte e suore   (466 s, 7,5 MB)
+  D-santa-chiara-finale.m4a     Hildegard da 8:06 a 9:50  Santa Chiara e finale     (104 s, 1,7 MB)
 
-Come funziona:
-- La musica esce dalle casse del PC (display), non dal telefono, ed e' in ripetizione continua.
-- Il volume e' molto basso (0,12) e scende ancora (0,06) mentre parla una voce. Si regola dal pannello
-  Tweakpane aprendo il display con ?debug (cartella "Musica").
-- Al bianco finale la musica sfuma e si ferma; la sessione successiva riparte dalla prima traccia.
+Come si cambiano i tratti: i secondi di inizio e fine (campi "da" e "a") sono in src/content/musica.js. Poi si rigenerano i file con
+(senza ffmpeg, copia i frame AAC senza ricodificare):
+
+  node scripts/dividi-musica.mjs "<percorso>/Spiegel_im_Spiegel.m4a" "<percorso>/Hildegard_von_Bingen_Canticles.m4a"
+
+Come suona:
+- La musica esce dalle casse del PC (display), non dal telefono.
+- Ogni fase fa partire il suo file; se la fase dura piu' del file, questo ricomincia da capo con una dissolvenza incrociata di 4 s
+  (nessuno stacco). Tra una fase e l'altra i file si dissolvono in 4 s. Al bianco finale la musica sfuma (5 s) e si ferma; la sessione
+  successiva riparte da A.
+- Volume molto basso (0,12) e ancora piu' basso (0,06) mentre parla una voce. Si regola dal pannello Tweakpane aprendo il display con
+  ?debug (cartella "Musica": ci sono anche i pulsanti per ascoltare ogni sezione).
 - Serve che la pagina del display sia stata cliccata almeno una volta (regola del browser).
-- Se un file manca, quella traccia viene ignorata in silenzio.
+- Se un file manca, quella sezione viene ignorata in silenzio.
