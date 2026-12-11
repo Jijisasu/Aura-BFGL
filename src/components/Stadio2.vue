@@ -13,6 +13,7 @@ import { tuning } from '../content/stadio2.js'
 import { suoraPerScomparto, vociById } from '../content/voci.js'
 import { chiusura } from '../content/stadio3.js'
 import { aulaConfig } from '../aula/config.js'
+import { BLOOM_LAYER } from '../aula/bloom.js'
 
 // Stadio 2 (display): seconda aula (stessa camera dello stadio 1), nebbia che si dirada da sola, poi un cilindro
 // con 3 scomparti che si fa girare con gli swipe dal telefono.
@@ -32,8 +33,9 @@ import { aulaConfig } from '../aula/config.js'
 // raggiunto (e voce 'chiusura' finita), si emette 'fine' (DisplayView resetta l'installazione con un nuovo QR).
 // OGGETTI (fase A): dopo il giro l'oggetto esce dallo scomparto e fluttua al centro dello schermo finche' suona la clip della
 // suora, poi rientra (tuning.float); il prossimo swipe e' accettato solo a oggetto rientrato.
-const props = defineProps({ net: Object, code: String, voice: Object, stopAt: Number, direct3: Boolean })
-const emit = defineEmits(['fine'])
+const props = defineProps({ net: Object, code: String, voice: Object, music: Object, stopAt: Number, direct3: Boolean })
+// 'musica': 'B' (terza stanza: crossfade alla traccia 2) | 'off' (inizia il bianco finale: la musica sfuma)
+const emit = defineEmits(['fine', 'musica'])
 
 const query = new URLSearchParams(location.search)
 const debug = query.has('debug')
@@ -125,7 +127,8 @@ function sendState() {
     net.send({ t: 'hint', text: narrating && fogDone ? 'Ascolta…' : 'Guarda lo schermo' })
   } else {
     net.send({ t: 'phase', phase: 'stadio2' })
-    net.send({ t: 'hint', text: phase === 'A' ? 'Swipa per girare il cilindro' : 'Più veloce!' })
+    // 'Swipa…' / 'Più veloce!' = l'area di swipe serve (il telefono la mostra e vibra); altrimenti pagina "guarda lo schermo"
+    net.send({ t: 'hint', text: phase === 'A' ? (rev || flt || nunPlaying ? 'Ascolta…' : 'Swipa per girare il cilindro') : 'Più veloce!' })
   }
   net.send({ t: 'seen', count: seenCount })
 }
@@ -186,6 +189,21 @@ async function playNun(idx) {
     if (seenCount === 3) phaseBT = p.phaseBDelay
     else sendState() // di nuovo "Swipa per girare" per l'oggetto successivo
   })
+}
+
+// "Salta" dal telefono: se suona una clip la salta voice.js (qui nunPlaying e' ancora vero e non si fa nulla); se invece si
+// aspetta lo swipe in fase A (dopo la 1a storia) salta la scoperta e va alla fase B.
+function onSalta() {
+  if (!active || mode !== 'play' || phase !== 'A' || rev || flt || nunPlaying || phaseBT >= 0) return
+  skipToB()
+}
+let saltaOn = false
+function syncSalta() {
+  const want = active && mode === 'play' && phase === 'A' && seenCount >= 1 && !rev && !flt && !nunPlaying && phaseBT < 0
+  if (want !== saltaOn) {
+    saltaOn = want
+    props.voice.setExtraSkippable(want, 'fase')
+  }
 }
 
 function enterPhaseB() {
@@ -332,6 +350,7 @@ async function swapToNight() {
   finita.value = true
   stage3.value = true
   revealT = 0
+  emit('musica', 'B')
   sendState()
   props.net.send({ t: 'vibrate', pattern: [100, 50, 100, 50, 200] })
 }
@@ -394,8 +413,15 @@ function prepGlow(h) {
     }
   })
 }
+// bagliore selettivo (src/aula/bloom.js): solo mentre l'oggetto luccica le sue mesh stanno sul livello BLOOM_LAYER
+function markBloom(h, on) {
+  if (h.userData.bloomOn === on) return
+  h.userData.bloomOn = on
+  h.traverse((o) => (on ? o.layers.enable(BLOOM_LAYER) : o.layers.disable(BLOOM_LAYER)))
+}
 function setGlow(h, k, idx = 0) {
   const amount = fl.glow * (fl.glows[idx] ?? 1)
+  markBloom(h, k > 0.001)
   for (const m of h.userData.mats || []) {
     if (k <= 0.001) m.emissive.set(0x000000)
     else m.emissive.copy(m.color).lerp(WHITE, 0.45).multiplyScalar(k * amount) // schiarito: anche i metalli scuri prendono il bagliore
@@ -681,6 +707,7 @@ function startRise() {
   net.send({ t: 'hint', text: 'Grazie per la visita' })
   net.send({ t: 'vibrate', pattern: [200, 80, 200] })
   counterOn.value = false
+  emit('musica', 'off')
   bloom0 = { ...scene.bloom.params }
   scene.bloom.params.enabled = true
 }
@@ -743,6 +770,7 @@ function frame(now) {
   endingStep(dt)
   captionStep()
   floatStep(dt, now / 1000)
+  syncSalta()
   scene?.update(dt, now / 1000, 1, props.stopAt ?? 0.5)
   fogStep(dt, now)
   riseStep(dt)
@@ -759,6 +787,7 @@ async function buildNight3() {
   setupMoonRoom()
   revealT = 0
   stage3.value = true
+  emit('musica', 'B')
 }
 
 async function build() {
@@ -929,6 +958,7 @@ async function setupPane() {
   fo.addBinding(fl, 'sway', { label: 'Rotazione (rad)', min: 0, max: 2, step: 0.05 })
   scene?.bloom.addToPane(pane)
   props.voice.addToPane(pane)
+  props.music?.addToPane(pane)
   const ph = f.addFolder({ title: 'Telefono finto' })
   ph.addButton({ title: 'Apri telefono finto' }).on('click', () => window.open(`/c/${props.code}?debug`, '_blank'))
 }
@@ -950,7 +980,7 @@ onMounted(() => {
         return { theta, omega, mode, phase, seenCount, night, active, objNext, rev: !!rev, dolly: dolly.e, dollyDone: dolly.done, nunPlaying }
       },
     }
-  offs = [props.net.on('swipe', onSwipe), props.net.on('drag', onDrag), props.net.on('skip', () => skipToB())]
+  offs = [props.net.on('swipe', onSwipe), props.net.on('drag', onDrag), props.net.on('skip', () => skipToB()), props.net.on('salta', onSalta)]
   if (debug) window.addEventListener('keydown', onKey)
   if (props.direct3) {
     narrating = false

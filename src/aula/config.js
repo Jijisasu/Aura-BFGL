@@ -22,9 +22,10 @@ export const aulaConfig = {
   bloom: {
     1: { enabled: true, threshold: 0.8, strength: 0.6, radius: 0.6 },
     // stadio 2: stanza gia' molto chiara, soglia alta: il bagliore prende soprattutto l'oggetto che fluttua (emissivo + luce)
-    2: { enabled: true, threshold: 1.2, strength: 0.6, radius: 0.55 },
+    // bagliore SELETIVO (selective): solo l'oggetto che fluttua (livello BLOOM_LAYER) emana l'alone; la stanza non brilla
+    2: { enabled: true, selective: true, threshold: 0.12, strength: 0.9, radius: 0.5 },
     // stadio 3 (punti additivi): clamp = il bagliore lavora sull'immagine gia' limitata a 1; di norma leggero, il finale lo fa salire
-    3: { enabled: true, threshold: 0.9, strength: 0.25, radius: 0.5, clamp: true },
+    3: { enabled: true, selective: false, threshold: 0.9, strength: 0.25, radius: 0.5, clamp: true },
   },
 
   // oscillazione molto lieve della camera (in metri); ignorata con prefers-reduced-motion
@@ -104,6 +105,8 @@ export const aulaConfig = {
       ferro: '/models/finali/ferro_ostie.glb',
       gomitolo: '/models/finali/gomitolo_ago.glb',
       spezie: '/models/finali/spezie.glb',
+      // nuovo tamburo (solo geometria e materiale: sostituiscono quelli del nodo ruota_drum di aula_L2)
+      drum: '/models/finali/ruota_rotante.glb',
     },
     // livello 01: luce neutra e chiara (la superficie) e nebbia chiara
     l1: { background: 0xc8d1db, fog: { color: 0xc8d1db, density: 0.012 }, hemi: 1.1, sun: 1.7 },

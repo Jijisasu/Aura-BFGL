@@ -1,9 +1,10 @@
 <script setup>
-import { ref, shallowRef, onBeforeUnmount } from 'vue'
+import { ref, shallowRef, watch, onBeforeUnmount } from 'vue'
 import Stadio1 from './Stadio1.vue'
 import Stadio2 from './Stadio2.vue'
 import Subtitles from './Subtitles.vue'
 import { createVoice } from '../voice.js'
+import { createMusic } from '../music.js'
 import { connect, randomCode, normalizeCode } from '../net.js'
 import { aulaConfig } from '../aula/config.js'
 
@@ -19,7 +20,22 @@ const code = ref(initialCode)
 const net = shallowRef(connect(initialCode, 'display'))
 // Voci e sottotitoli: un solo controllore per connessione (src/voice.js), condiviso da tutti gli stadi e dal componente Subtitles
 const voice = shallowRef(createVoice(net.value, { debug: new URLSearchParams(location.search).has('debug') }))
+// Musica di sottofondo (src/music.js): una sola per tutta la durata della pagina, sempre sotto le voci
+const music = createMusic()
+watch(() => voice.value.state.id, (id) => music.setDucked(id !== null), { immediate: true })
+// la traccia A parte quando il telefono preme INIZIA (la rete cambia a ogni reset: si riaggancia)
+let offInizia = null
+watch(
+  net,
+  (n) => {
+    offInizia?.()
+    offInizia = n.on('inizia', () => music.scene('A'))
+  },
+  { immediate: true }
+)
 onBeforeUnmount(() => {
+  offInizia?.()
+  music.dispose()
   voice.value.dispose()
   net.value.close()
 })
@@ -35,6 +51,11 @@ const stage = ref(dbgStage === '2' || dbgStage === '3' || dbgStage === '4' ? 2 :
 const direct3 = ref(dbgStage === '3' || dbgStage === '4')
 const stopAt = ref(aulaConfig.stopFraction)
 const runKey = ref(0) // cambia a ogni reset: rimonta tutto da zero
+// debug: senza INIZIA (?debug&scena=aula o ?debug&stadio=2) la musica parte subito
+if (query.has('debug') && (query.get('scena') === 'aula' || dbgStage === '2')) music.scene('A')
+function onMusica(k) {
+  music.scene(k)
+}
 
 function onDone(info) {
   if (typeof info?.stopAt === 'number') stopAt.value = info.stopAt
@@ -44,6 +65,7 @@ function onDone(info) {
 // Reset dell'installazione: il telefono ha gia' ricevuto phase 'fine' (e si e' disconnesso). Si chiude la vecchia
 // stanza, si genera un nuovo codice (salvato in sessionStorage), ci si riconnette e si torna alla FASE 01.
 function onFine() {
+  music.reset() // la musica e' gia' sfumata al bianco: si riparte dalla traccia A con la sessione successiva
   voice.value.dispose()
   net.value.close()
   const next = randomCode()
@@ -60,8 +82,8 @@ function onFine() {
 
 <template>
   <div :key="runKey" class="wrap" :class="{ fade: runKey > 0 }">
-    <Stadio1 v-if="stage === 1" :net="net" :code="code" :voice="voice" @done="onDone" />
-    <Stadio2 v-else :net="net" :code="code" :voice="voice" :stop-at="stopAt" :direct3="direct3" @fine="onFine" />
+    <Stadio1 v-if="stage === 1" :net="net" :code="code" :voice="voice" :music="music" @done="onDone" />
+    <Stadio2 v-else :net="net" :code="code" :voice="voice" :music="music" :stop-at="stopAt" :direct3="direct3" @fine="onFine" @musica="onMusica" />
     <!-- nello stadio 1 le righe del narratore sono testi fluttuanti (FloatingLines dentro Stadio1) -->
     <Subtitles v-if="stage !== 1" :voice="voice" />
   </div>

@@ -5,10 +5,11 @@
 //                        per volta, guidata dal soffio); `n` e' un numero progressivo che il telefono rimanda indietro
 //   telefono -> display: {t:'audio-started', id, late[, n]} (late = secondi di ritardo, p.es. file ancora in decodifica)
 //                        {t:'audio-ended', id[, n]} (fine naturale)
-//                        {t:'salta'} (pulsante "Salta" del telefono: ferma la clip che suona come se fosse finita; i popup delle
-//                        suore li completa Stadio3)
+//                        {t:'salta'} (pulsante "Salta" del telefono, UNICO: ferma la clip che suona come se fosse finita; i popup
+//                        delle suore li completa Stadio3; in attesa dello swipe (stadio 2, fase A) Stadio2 salta alla fase B)
 //   display -> telefono: {t:'skippable', on, kind} (on = c'e' qualcosa da saltare: kind 'voce' = una clip suona, 'popup' = una
-//                        suora sta scrivendo il testo; il telefono mostra o nasconde "Salta"). Si invia solo quando cambia (lo
+//                        suora sta scrivendo il testo, 'fase' = si aspetta lo swipe e si puo' saltare alla fase B; il telefono
+//                        mostra o nasconde "Salta"). Si invia solo quando cambia (lo
 //                        spegnimento con 150 ms di ritardo, per non far lampeggiare il pulsante tra un tratto e l'altro) e a ogni
 //                        (ri)connessione del telefono.
 // L'orologio dei sottotitoli parte quando il display invia 'play' e si corregge con `late`. Una clip (o un tratto) si
@@ -42,7 +43,8 @@ export function createVoice(net, { debug = false } = {}) {
   let timer = 0
   let key = 0
   let seq = 0 // numero progressivo dei tratti (play con from/to)
-  let extraSkippable = false // altro da saltare oltre alle clip (popup delle suore che si scrivono)
+  let extraSkippable = false // altro da saltare oltre alle clip (popup delle suore che si scrivono, attesa dello swipe)
+  let extraKind = 'popup'
   let sentSkip = { on: false, kind: '' }
   let skipTimer = 0
 
@@ -50,14 +52,14 @@ export function createVoice(net, { debug = false } = {}) {
   function syncSkippable(force = false) {
     clearTimeout(skipTimer)
     skipTimer = 0
-    const kind = cur ? 'voce' : extraSkippable ? 'popup' : ''
+    const kind = cur ? 'voce' : extraSkippable ? extraKind : ''
     const on = kind !== ''
     if (!force && on === sentSkip.on && kind === sentSkip.kind) return
     if (!on && sentSkip.on && !force) {
       // spegnimento ritardato: se nel frattempo riparte qualcosa non si invia nulla
       skipTimer = setTimeout(() => {
         skipTimer = 0
-        const k2 = cur ? 'voce' : extraSkippable ? 'popup' : ''
+        const k2 = cur ? 'voce' : extraSkippable ? extraKind : ''
         if (k2 === '') {
           sentSkip = { on: false, kind: '' }
           net.send({ t: 'skippable', on: false, kind: '' })
@@ -70,7 +72,11 @@ export function createVoice(net, { debug = false } = {}) {
   }
 
   // posizione nella clip (s): per un tratto parte da `from`
-  const clock = () => cur.from + (performance.now() - cur.t0) / 1000 - cur.late
+  // con l'audio dalle casse del PC (cur.local) l'orologio e' quello del file che suona davvero: finche' non parte resta fermo
+  const clock = () => {
+    if (cur.local) return cur.el && cur.elStarted ? cur.el.currentTime : cur.from
+    return cur.from + (performance.now() - cur.t0) / 1000 - cur.late
+  }
 
   function setLine(line) {
     if (!line) {
@@ -100,8 +106,13 @@ export function createVoice(net, { debug = false } = {}) {
 
   function tick() {
     if (!cur) return
+    // il file del PC non parte entro 4 s: si torna all'orologio del telefono
+    if (cur.local && !cur.elStarted && performance.now() - cur.t0 > 4000) {
+      cur.local = false
+      cur.t0 = performance.now()
+    }
     const t = clock()
-    if (t >= cur.to + END_GRACE) return close(true, { sendStop: true })
+    if (t >= cur.to + (cur.local ? 0 : END_GRACE)) return close(true, { sendStop: true })
     const tt = t - params.offset
     let idx = -1
     const hold = cur.clip.hold
@@ -118,17 +129,19 @@ export function createVoice(net, { debug = false } = {}) {
 
   // Avvia una clip (o un suo tratto: seg = indice della riga, -1 = tutta). Risolve true a fine clip (audio-ended, o fine +
   // 0,3 s, o skip) e false se viene fermata con stop().
-  function start(id, seg) {
+  // endAt (solo clip intere): fine anticipata in secondi (per tagliare il silenzio in coda, p.es. l'intro dello stadio 1)
+  function start(id, seg, endAt) {
     const clip = vociById[id]
     if (!clip || (seg >= 0 && !clip.lines[seg])) return Promise.resolve(true)
     if (cur) close(false, { sendStop: false }) // la nuova 'play' ferma comunque quella del telefono
-    const span = seg >= 0 ? segmentSpan(clip, seg) : { from: 0, to: clip.duration }
+    const trimmed = seg < 0 && Number.isFinite(endAt) && endAt < clip.duration - 0.2
+    const span = seg >= 0 ? segmentSpan(clip, seg) : { from: 0, to: trimmed ? endAt : clip.duration }
     return new Promise((resolve) => {
-      const n = seg >= 0 ? ++seq : undefined
+      const n = seg >= 0 || trimmed ? ++seq : undefined
       cur = { id, clip: { ...clip, hold: subtitleHold }, t0: performance.now(), late: 0, resolve, el: null, lineIdx: -2, from: span.from, to: span.to, n, seg, elTimer: 0 }
       state.id = id
       syncSkippable()
-      if (seg >= 0) {
+      if (seg >= 0 || trimmed) {
         const r = (x) => Math.round(x * 1000) / 1000
         net.send({ t: 'play', id, from: r(span.from), to: r(span.to), n, muted: screenOn() })
       } else net.send({ t: 'play', id, muted: screenOn() })
@@ -137,11 +150,20 @@ export function createVoice(net, { debug = false } = {}) {
           const el = new Audio('/audio/' + clip.file)
           const c = cur
           c.el = el
+          c.local = true // la fine la decide questo file, non il telefono (muto)
+          const fallback = () => {
+            // il PC non riesce a suonare: torna all'orologio del telefono
+            if (cur !== c || !c.local) return
+            c.local = false
+            c.t0 = performance.now()
+          }
+          el.addEventListener('playing', () => { if (cur === c) c.elStarted = true })
+          el.addEventListener('ended', () => { if (cur === c) close(true, { sendStop: true }) })
+          el.addEventListener('error', fallback)
           const go = () => {
             if (cur !== c) return
             if (span.from > 0) el.currentTime = span.from
-            el.play().catch(() => {})
-            if (seg >= 0) c.elTimer = setTimeout(() => el.pause(), Math.max(0, (span.to - span.from) * 1000))
+            el.play().catch(fallback)
           }
           if (span.from > 0) el.addEventListener('loadedmetadata', go, { once: true })
           else go()
@@ -151,7 +173,7 @@ export function createVoice(net, { debug = false } = {}) {
       tick()
     })
   }
-  const play = (id) => start(id, -1)
+  const play = (id, endAt) => start(id, -1, endAt)
   const playSegment = (id, lineIdx) => start(id, lineIdx)
 
   // ferma la clip (e il telefono): chi aspettava riceve false
@@ -166,10 +188,11 @@ export function createVoice(net, { debug = false } = {}) {
   }
 
   // un'altra fonte di "cose da saltare" (i popup delle suore): Stadio3 la accende mentre un testo si sta scrivendo
-  function setExtraSkippable(on) {
+  function setExtraSkippable(on, kind = 'popup') {
     on = !!on
-    if (on === extraSkippable) return
+    if (on === extraSkippable && (!on || kind === extraKind)) return
     extraSkippable = on
+    if (on) extraKind = kind
     syncSkippable()
   }
 
@@ -180,12 +203,12 @@ export function createVoice(net, { debug = false } = {}) {
       if (cur) skip() // come se la clip fosse finita: chi aspettava prosegue (intro -> L1, tratto -> il prossimo, ecc.)
     }),
     net.on('audio-started', (m) => {
-      if (!cur || m.id !== cur.id || m.n !== cur.n) return
+      if (!cur || cur.local || m.id !== cur.id || m.n !== cur.n) return
       const late = Number(m.late)
       if (Number.isFinite(late) && late >= 0 && late < 60) cur.late = late
     }),
     net.on('audio-ended', (m) => {
-      if (cur && m.id === cur.id && m.n === cur.n) close(true)
+      if (cur && !cur.local && m.id === cur.id && m.n === cur.n) close(true)
     }),
   ]
 

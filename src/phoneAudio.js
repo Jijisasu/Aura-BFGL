@@ -167,8 +167,14 @@ export function createPhoneAudio(net, hooks = {}) {
     closeCtx()
   }
 
+  // riattiva il contesto se il telefono l'ha sospeso (schermo spento, app in secondo piano)
+  function resume() {
+    if (ctx && ctx.state !== 'running') ctx.resume?.()
+  }
+
   return {
     attach,
+    resume,
     play,
     stop,
     finish,

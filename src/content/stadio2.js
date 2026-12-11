@@ -5,7 +5,7 @@
 
 export const tuning = {
   // secondi tra "nebbia fitta" (fine stadio 1) e il cambio di stanza
-  handoffDelay: 2,
+  handoffDelay: 0.5,
   // transizione: attesa dopo il caricamento, poi la nebbia si dirada da sola in fogSeconds
   fogDelay: 0.6,
   fogSeconds: 4,

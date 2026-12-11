@@ -1,0 +1,14 @@
+MUSICA DI SOTTOFONDO (facoltativa)
+
+Metti qui due file MP3 con questi nomi ESATTI:
+
+  fase1-2.mp3   suona durante l'introduzione, lo stadio 1 e lo stadio 2
+  fase3.mp3     suona nello stadio 3 e nel finale (dissolvenza incrociata di 4 secondi dalla prima)
+
+Come funziona:
+- La musica esce dalle casse del PC (display), non dal telefono, ed e' in ripetizione continua.
+- Il volume e' molto basso (0,12) e scende ancora (0,06) mentre parla una voce. Si regola dal pannello
+  Tweakpane aprendo il display con ?debug (cartella "Musica").
+- Al bianco finale la musica sfuma e si ferma; la sessione successiva riparte dalla prima traccia.
+- Serve che la pagina del display sia stata cliccata almeno una volta (regola del browser).
+- Se un file manca, quella traccia viene ignorata in silenzio.

@@ -17,7 +17,10 @@
 // (il display comunque ignora il soffio finche' e' disabilitato).
 // Messaggi nuovi: {t:'skippable', on, kind} (il display dice che c'e' una voce o un testo da saltare: il telefono vero mostra il
 // pulsante "Salta" e al tocco invia {t:'salta'}). Questo script li ignora (non invia mai 'salta'): la storia procede da sola.
-// Con --salta invia {t:'salta'} una volta ogni volta che 'skippable' diventa on (per provare il salto di tutte le voci).
+// Con --salta invia {t:'salta'} una volta ogni volta che 'skippable' diventa on (per provare il salto di tutte le voci). Il
+// "Salta" e' UNO solo, anche nello stadio 2: durante una clip la salta; in attesa dello swipe in fase A (dopo la 1a storia,
+// skippable kind 'fase') salta alla fase B. Il telefono vero mostra l'area di swipe solo quando serve (hint "Swipa…" / "Più veloce!"),
+// altrimenti la pagina "guarda lo schermo", e vibra quando compare; qui basta l'hint.
 // La fase B si riconosce ancora dal suggerimento "Più veloce!" (il telefono vero mostra "Swipa veloce, sempre più veloce!").
 // Serve Node 24 (WebSocket globale).
 
@@ -187,7 +190,10 @@ function connect() {
     }
     if (m.t === 'progress') return
     if (m.t === 'skippable') {
-      if (argv.includes('--salta') && m.on) setTimeout(() => send({ t: 'salta' }), 600)
+      if (argv.includes('--salta') && m.on) {
+        log('<- skippable', m.kind, '-> salta')
+        setTimeout(() => send({ t: 'salta' }), 600)
+      }
       return
     }
     if (m.t === 'speed') {
@@ -197,7 +203,8 @@ function connect() {
       }
       return
     }
-    log('<-', JSON.stringify(m))
+    if (m.t === 'vibrate') log('<- vibrate', JSON.stringify(m.pattern))
+    else log('<-', JSON.stringify(m))
     if (m.t === 'phase') {
       phase = m.phase
       if (phase === 'santa-chiara') {

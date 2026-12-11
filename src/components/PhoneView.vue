@@ -1,5 +1,5 @@
 <script setup>
-import { ref, reactive, computed, onBeforeUnmount } from 'vue'
+import { ref, reactive, computed, watch, onBeforeUnmount } from 'vue'
 import { connect } from '../net.js'
 import { startMic } from '../mic.js'
 import { createPhoneAudio } from '../phoneAudio.js'
@@ -30,13 +30,17 @@ const sensors = reactive({ mic: 'idle', touch: 'idle', gyro: 'idle' })
 const sensorLabel = { idle: 'In attesa', wait: '...', ok: 'OK', no: 'Non disponibile' }
 const seen = ref(0) // stadio 2: scomparti visti 0..3
 const speed = ref(0) // stadio 2, fase B: velocita' 0..1
-const waiting = computed(() => ['fine-stadio1', 'stadio2-attesa'].includes(phase.value))
-// stadio 3: 'stadio3' (si cammina e si cercano le suore) e 'santa-chiara' (raggiunta: si puo' continuare a esplorare)
+// stadio 3: 'stadio3' (lanterna: si cammina e si cercano le suore) e 'santa-chiara' (raggiunta: la lanterna sparisce e si guarda lo
+// schermo; il giroscopio continua a inviare lo sguardo)
 const inStage3 = computed(() => phase.value === 'stadio3' || phase.value === 'santa-chiara')
+const lanternOn = computed(() => phase.value === 'stadio3')
 const found = ref(0) // stadio 3: suore trovate 0..6
 const inStage2 = computed(() => phase.value.includes('stadio2'))
-// Stadio 2, fase B (il display invia hint "Più veloce!"): istruzione grande "Swipa veloce" con barra della velocita'
-const fastMode = computed(() => inStage2.value && !waiting.value && hint.value.startsWith('Più veloce'))
+// Stadio 2: l'area di swipe si vede SOLO quando serve (il display invia hint "Swipa…" in fase A, "Più veloce!" in fase B);
+// durante narrazione, rivoluzione, oggetto che fluttua e attese si mostra la pagina "guarda lo schermo"
+const swipeNeeded = computed(() => phase.value === 'stadio2' && (hint.value.startsWith('Swipa') || hint.value.startsWith('Più veloce')))
+// Fase B: istruzione grande "Swipa veloce" con barra della velocita'
+const fastMode = computed(() => swipeNeeded.value && hint.value.startsWith('Più veloce'))
 const speedOk = computed(() => speed.value >= 0.95) // la velocita' basta a far scendere la notte
 const speedLabel = computed(() => (speedOk.value ? 'Così! Continua!' : 'Più veloce!'))
 // "Salta": il display dice se c'e' una voce che suona o un testo che si scrive ({t:'skippable', on, kind}); il tocco invia {t:'salta'}
@@ -44,6 +48,18 @@ const skippable = ref(false)
 net.on('skippable', (m) => {
   skippable.value = !!m.on
 })
+function vibrate(pattern) {
+  try {
+    // il browser blocca la vibrazione finche' non si e' toccata la pagina (e lo segnala come errore in console)
+    if (navigator.userActivation && !navigator.userActivation.hasBeenActive) return
+    navigator.vibrate?.(pattern)
+  } catch {}
+}
+// vibrazione breve quando serve un'azione: compare l'area di swipe (fase A) o comincia la fase veloce (B)
+watch(
+  () => (swipeNeeded.value ? (fastMode.value ? 'B' : 'A') : ''),
+  (v) => v && vibrate(v === 'B' ? [60, 40, 60] : [70])
+)
 function salta() {
   if (!skippable.value) return
   net.send({ t: 'salta' })
@@ -71,7 +87,20 @@ const nowPlaying = computed(() => {
 })
 // Stadio 1: il soffio ha svelato l'ingresso e il display manda 'Non soffiare più. Guarda lo schermo': niente microfono e barra del soffio
 const lookScreen = computed(() => phase.value === 'stadio1' && hint.value.startsWith('Non soffiare'))
-const listening = computed(() => phase.value !== 'stadio1' && (playingId.value !== null || hint.value.startsWith('Ascolta')))
+// Pagina unica "guarda lo schermo" (icona dell'occhio, titolo serif grande, sottotitolo): introduzione, dopo il soffio, fine stadio 1,
+// attese e narrazioni dello stadio 2 (quando non serve lo swipe), Santa Chiara.
+const lookPage = computed(() => {
+  const p = phase.value
+  return lookScreen.value || p === 'intro' || p === 'fine-stadio1' || p === 'stadio2-attesa' || p === 'santa-chiara' || (p === 'stadio2' && !swipeNeeded.value)
+})
+const lookText = computed(() => {
+  const p = phase.value
+  if (lookScreen.value) return ['Non soffiare più', 'Guarda lo schermo']
+  if (hint.value.startsWith('Ascolta') || p === 'intro' || p === 'santa-chiara') return ['Ascolta…', 'Guarda lo schermo']
+  if (p === 'fine-stadio1') return ['Guarda lo schermo', 'Si scende più in basso']
+  if (p === 'stadio2-attesa') return ['Guarda lo schermo', 'Sta per cominciare']
+  return ['Guarda lo schermo', '']
+})
 net.on('play', (m) => {
   if (typeof m.id === 'string' && !ended.value) audio.play(m.id, Number(m.from), Number(m.to), Number.isFinite(Number(m.n)) && m.n !== null ? Number(m.n) : undefined, m.muted === true)
 })
@@ -167,14 +196,39 @@ function startFake() {
   net.send({ t: 'inizia' })
 }
 
+// SCHERMO SEMPRE ACCESO: durante le narrazioni lunghe (le storie delle suore durano 27-31 s) nessuno tocca il telefono; allo scadere
+// del timeout (di solito 30 s) il browser blocca lo schermo e sospende l'audio, che si interrompe prima della fine. Con il
+// Wake Lock lo schermo resta acceso finche' la sessione e' attiva; se il browser lo rilascia (scheda in secondo piano) si richiede
+// al ritorno e si riattiva anche l'AudioContext.
+let wakeLock = null
+async function keepAwake() {
+  try {
+    if (!navigator.wakeLock || document.visibilityState !== 'visible' || wakeLock || ended.value) return
+    const lock = await navigator.wakeLock.request('screen')
+    wakeLock = lock
+    lock.addEventListener('release', () => {
+      if (wakeLock === lock) wakeLock = null
+    })
+  } catch {}
+}
+function releaseWake() {
+  try {
+    wakeLock?.release()
+  } catch {}
+  wakeLock = null
+}
+function onVisible() {
+  if (document.visibilityState !== 'visible' || ended.value) return
+  if (started.value) keepAwake()
+  audio.resume()
+}
+document.addEventListener('visibilitychange', onVisible)
+watch(started, (v) => v && keepAwake())
+
 net.on('hint', (m) => {
   if (typeof m.text === 'string') hint.value = m.text
 })
-net.on('vibrate', (m) => {
-  try {
-    navigator.vibrate?.(m.pattern ?? 100)
-  } catch {}
-})
+net.on('vibrate', (m) => vibrate(m.pattern ?? 100))
 net.on('seen', (m) => {
   const v = Number(m.count)
   if (Number.isFinite(v)) seen.value = Math.min(3, Math.max(0, Math.round(v)))
@@ -189,6 +243,7 @@ net.on('speed', (m) => {
 })
 // Fine sessione: schermata finale, tutto spento e niente riconnessione (il display riparte con un nuovo codice)
 function endSession() {
+  releaseWake()
   ended.value = true
   try {
     sessionStorage.setItem(endedKey, '1')
@@ -526,16 +581,28 @@ function onStickUp(e) {
   sendMove()
 }
 
-// SKIP (stadio 2): dopo la 1a storia vista salta la scoperta e va dritto alla fase veloce
-const canSkip = computed(() => seen.value >= 1 && seen.value < 3)
-function skip() {
-  if (canSkip.value) net.send({ t: 'skip' })
-}
+// la lanterna (joystick, Stabilizza, zona dello sguardo) sparisce quando si raggiunge Santa Chiara: il joystick si rilascia
+watch(lanternOn, (on) => {
+  if (on) vibrate([40])
+  else {
+    stickPtr = null
+    stickOn.value = false
+    clearInterval(stickTimer)
+    stickTimer = 0
+    knobX.value = knobY.value = 0
+    stickVal = { x: 0, y: 0 }
+    sendMove()
+    lookPtr = null
+    lookTouching.value = false
+  }
+})
 
 // Debug: swipe con i pulsanti (per provare con il mouse)
 const testSwipe = (v) => net.send({ t: 'swipe', v })
 
 onBeforeUnmount(() => {
+  document.removeEventListener('visibilitychange', onVisible)
+  releaseWake()
   clearInterval(stickTimer)
   stopGyro()
   stopAll()
@@ -545,7 +612,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <main class="phone" :class="{ s2: !ended && ((inStage2 && !waiting) || inStage3), s3: !ended && inStage3, hasSalta: skippable }">
+  <main class="phone" :class="{ s2: !ended && (swipeNeeded || lanternOn), s3: !ended && lanternOn, hasSalta: skippable }">
     <!-- FASE 05: sessione conclusa -->
     <template v-if="ended">
       <Logo class="endlogo" width="min(46vw, 200px)" />
@@ -559,12 +626,38 @@ onBeforeUnmount(() => {
       </div>
       <div v-if="nowPlaying" class="nowplaying" role="status">♪ {{ nowPlaying }}</div>
 
-      <template v-if="waiting">
-        <p class="title">{{ hint }}</p>
+      <!-- FASE 01: ingresso e sincronizzazione -->
+      <template v-if="onSync">
+        <header class="head">
+          <h1 class="title">CRYPTA</h1>
+          <p class="sub">{{ conn.ok ? 'Connesso allo schermo' : conn.text }}</p>
+        </header>
+        <ul class="sensors">
+          <li v-for="item in [['mic', 'Microfono'], ['touch', 'Touch'], ['gyro', 'Giroscopio / IMU']]" :key="item[0]">
+            <span class="name">{{ item[1] }}</span>
+            <span class="state" :class="sensors[item[0]]">{{ sensorLabel[sensors[item[0]]] }}</span>
+          </li>
+        </ul>
+        <p v-if="error" class="err" role="alert">{{ error }}</p>
+        <p v-else-if="sensors.gyro === 'no' && sensors.mic === 'ok'" class="note">Senza giroscopio si guarda trascinando il dito.</p>
+        <button class="go" type="button" :disabled="starting || !conn.ok" @click="onStart">
+          {{ sensors.mic === 'no' ? 'Riprova' : 'Inizia' }}
+        </button>
+        <button v-if="debug" class="fake" type="button" @click="startFake">Avvia senza microfono</button>
       </template>
 
-      <!-- FASE 04: giroscopio -->
-      <template v-else-if="inStage3">
+      <!-- PAGINA UNICA "guarda lo schermo": occhio, titolo serif grande, sottotitolo -->
+      <template v-else-if="lookPage">
+        <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z" />
+          <circle cx="12" cy="12" r="3" />
+        </svg>
+        <h1 class="title">{{ lookText[0] }}</h1>
+        <p v-if="lookText[1]" class="sub">{{ lookText[1] }}</p>
+      </template>
+
+      <!-- FASE 04: lanterna (giroscopio + joystick). Raggiunta Santa Chiara sparisce e si passa a "guarda lo schermo" -->
+      <template v-else-if="lanternOn">
         <button v-if="lookMode !== 'start'" class="stab" type="button" @click="recenter">Stabilizza</button>
         <svg class="ico small" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">
           <circle cx="12" cy="12" r="7" />
@@ -607,14 +700,14 @@ onBeforeUnmount(() => {
         <button v-if="debug && lookMode !== 'drag'" class="fake dbg" type="button" @click="useDragMode('')">Usa trascinamento</button>
       </template>
 
-      <!-- FASE 03: swipe -->
-      <template v-else-if="inStage2">
+      <!-- FASE 03: swipe (solo quando serve: il display invia "Swipa…" o "Più veloce!") -->
+      <template v-else-if="swipeNeeded">
         <div v-if="fastMode" class="fast">
           <h1 class="title fasttitle">Swipa veloce, sempre più veloce!</h1>
           <div class="fastbar" :class="{ ok: speedOk }" aria-hidden="true"><i :style="{ width: speed * 100 + '%' }"></i></div>
           <p class="fastlabel" :class="{ ok: speedOk }" role="status">{{ speedLabel }}</p>
         </div>
-        <p v-else-if="hint" class="label hintline">{{ hint }}</p>
+        <p v-else class="label hintline">Swipa per girare il cilindro</p>
         <div
           class="pad"
           :class="{ touching }"
@@ -639,42 +732,10 @@ onBeforeUnmount(() => {
             <i v-for="n in 3" :key="n" :class="{ on: seen >= n }"></i>
           </div>
         </div>
-        <button v-if="!fastMode" class="skip" type="button" :disabled="!canSkip" @click="skip">Skip</button>
-        <p v-if="!fastMode" class="note">swipe veloce = ribaltamento</p>
         <div v-if="debug" class="swipes">
           <button type="button" @click="testSwipe(-2)">◀ swipe</button>
           <button type="button" @click="testSwipe(2)">swipe ▶</button>
         </div>
-      </template>
-
-      <!-- FASE 01: ingresso e sincronizzazione -->
-      <template v-else-if="onSync">
-        <header class="head">
-          <h1 class="title">Web-app CRYPTA</h1>
-          <p class="sub">{{ conn.ok ? 'Connesso allo schermo' : conn.text }}</p>
-        </header>
-        <ul class="sensors">
-          <li v-for="item in [['mic', 'Microfono'], ['touch', 'Touch'], ['gyro', 'Giroscopio / IMU']]" :key="item[0]">
-            <span class="name">{{ item[1] }}</span>
-            <span class="state" :class="sensors[item[0]]">{{ sensorLabel[sensors[item[0]]] }}</span>
-          </li>
-        </ul>
-        <p v-if="error" class="err" role="alert">{{ error }}</p>
-        <p v-else-if="sensors.gyro === 'no' && sensors.mic === 'ok'" class="note">Senza giroscopio si guarda trascinando il dito.</p>
-        <button class="go" type="button" :disabled="starting || !conn.ok" @click="onStart">
-          {{ sensors.mic === 'no' ? 'Riprova' : 'Inizia' }}
-        </button>
-        <button v-if="debug" class="fake" type="button" @click="startFake">Avvia senza microfono</button>
-      </template>
-
-      <!-- FASE 02: dopo il soffio (hint 'Non soffiare più…'): si guarda lo schermo -->
-      <template v-else-if="lookScreen">
-        <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z" />
-          <circle cx="12" cy="12" r="3" />
-        </svg>
-        <h1 class="title">Non soffiare più</h1>
-        <p class="sub">Guarda lo schermo</p>
       </template>
 
       <!-- FASE 02: soffio -->
@@ -683,15 +744,15 @@ onBeforeUnmount(() => {
           <rect x="9" y="3" width="6" height="11" rx="3" />
           <path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21M8.5 21h7" />
         </svg>
-        <h1 class="title">{{ listening ? 'Ascolta…' : 'Soffia nel microfono' }}</h1>
-        <div v-if="!listening" class="meterbox">
+        <h1 class="title">Soffia nel microfono</h1>
+        <div class="meterbox">
           <span class="label">Intensità del soffio</span>
           <div class="meter" aria-hidden="true"><i :style="{ width: shownLevel * 100 + '%' }"></i></div>
         </div>
       </template>
 
       <!-- "Salta": voce che suona o testo che si scrive sul display -->
-      <button v-if="skippable" class="salta" :class="{ top: inStage3 }" type="button" @click="salta">Salta ›</button>
+      <button v-if="skippable" class="salta" :class="{ top: lanternOn }" type="button" @click="salta">Salta ›</button>
 
       <label v-if="debug && !inStage2" class="slider">
         livello finto: {{ fakeLevel.toFixed(2) }}
@@ -730,7 +791,7 @@ onBeforeUnmount(() => {
 }
 .nowplaying {
   position: absolute;
-  top: calc(env(safe-area-inset-top) + 40px);
+  top: calc(env(safe-area-inset-top) + 56px);
   left: 50%;
   transform: translateX(-50%);
   padding: 5px 14px;
@@ -885,7 +946,7 @@ onBeforeUnmount(() => {
 .phone.s2 {
   justify-content: flex-start;
   gap: 14px;
-  padding-top: calc(env(safe-area-inset-top) + 40px);
+  padding-top: calc(env(safe-area-inset-top) + 100px); /* sotto la riga di stato e la pillola "♪ nome" */
   touch-action: none;
   overscroll-behavior: none;
 }
@@ -911,19 +972,6 @@ onBeforeUnmount(() => {
   flex-direction: column;
   align-items: center;
   gap: 10px;
-}
-.skip {
-  padding: 12px 36px;
-  font-size: 14px;
-  letter-spacing: 0.24em;
-  text-transform: uppercase;
-  color: #2f3943;
-  background: transparent;
-  border: 1.5px solid #2f3943;
-  border-radius: 999px;
-}
-.skip:disabled {
-  opacity: 0.3;
 }
 .speed {
   width: min(80vw, 340px);
@@ -1028,7 +1076,7 @@ onBeforeUnmount(() => {
 .stick {
   position: relative;
   flex: none;
-  width: min(38vw, 180px);
+  width: min(57vw, 270px); /* 1,5 volte la dimensione di prima */
   aspect-ratio: 1;
   touch-action: none;
   user-select: none;

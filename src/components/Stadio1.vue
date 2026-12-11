@@ -8,6 +8,8 @@ import { createFogLayer, fogDefaults } from '../fogLayer.js'
 import FloatingLines from './FloatingLines.vue'
 import { tuning as tuning2 } from '../content/stadio2.js'
 import { buildSegments } from '../content/stadio1.js'
+import { vociById } from '../content/voci.js'
+import { segmentSpan } from '../voice.js'
 
 // Stadio 1 (display): l'aula 3D e' dietro alla nebbia. Il soffio dal telefono ({t:"mic", level})
 // fa avanzare un progresso p 0..1 che non scende mai e guida camera, nebbia e barra.
@@ -18,7 +20,7 @@ import { buildSegments } from '../content/stadio1.js'
 //             ne suona un altro; un tratto iniziato suona fino in fondo. Senza soffio la narrazione aspetta dopo il tratto in
 //             corso. Quando p = 1 E l'ultimo tratto e' finito la nebbia si richiude e lo stadio finisce (ended).
 // Con ?debug&scena=aula si parte subito da 'blow'.
-const props = defineProps({ net: Object, code: String, voice: Object })
+const props = defineProps({ net: Object, code: String, voice: Object, music: Object })
 // 'done': lo stadio e' finito e la nebbia e' fitta da un po': il genitore passa allo stadio 2
 const emit = defineEmits(['done'])
 
@@ -28,7 +30,16 @@ const debug = query.has('debug')
 const skipPairing = debug && query.get('scena') === 'aula'
 const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false
 
-const END_HOLD = 0.5 // s tra la fine dello stadio (nebbia che si richiude) e il passaggio allo stadio 2, oltre alla nebbia piena
+const END_HOLD = 0.1 // s tra la fine dello stadio (nebbia che si richiude) e il passaggio allo stadio 2, oltre alla nebbia piena
+// l'intro finisce poco dopo l'ultima parola (nel file c'e' ~2,7 s di silenzio in coda)
+const introEnd = (vociById.intro?.lines.at(-1)?.t1 ?? 0) + 0.8
+// durata reale (s) di un tratto: serve a far arrivare la camera alla fine proprio quando finisce l'ultimo tratto
+const segTime = (s) => {
+  const c = vociById[s.id]
+  if (!c) return s.dur
+  const { from, to } = segmentSpan(c, s.line)
+  return to - from + 0.1
+}
 
 const aulaEl = ref(null)
 const fogEl = ref(null)
@@ -127,7 +138,7 @@ async function runIntro() {
   const tok = ++runToken
   mode.value = 'intro'
   sendState()
-  if (!(await props.voice.play('intro')) || tok !== runToken || unmounted) return
+  if (!(await props.voice.play('intro', introEnd)) || tok !== runToken || unmounted) return
   levelOn.value = true
   runLevel1()
 }
@@ -138,6 +149,7 @@ function runLevel1() {
   segIdx = 0
   segPlaying = false
   sendState()
+  props.net.send({ t: 'vibrate', pattern: [50] }) // si comincia a soffiare
 }
 
 // Un tratto per volta: parte se nessun tratto suona e la soglia del successivo e' raggiunta. Una volta partito arriva in fondo.
@@ -217,7 +229,7 @@ function frame(now) {
       // ingresso svelato: da qui la camera avanza da sola per la durata del parlato che resta
       auto = true
       autoT = 0
-      autoDur = Math.max(3, segs.slice(segIdx).reduce((a, x) => a + x.dur + 0.5, 0))
+      autoDur = Math.max(3, segs.slice(segIdx).reduce((a, x) => a + segTime(x), 0))
       sendState()
       props.net.send({ t: 'vibrate', pattern: [40] })
     }
@@ -229,7 +241,11 @@ function frame(now) {
   if (ended) endTimer += dt
   if (blowing) {
     narrationStep()
-    if (progress >= 1 && segIdx >= segs.length && !segPlaying) finish()
+    // finito subito dopo l'ultimo tratto, senza aspettare la camera (che e' gia' quasi arrivata)
+    if (auto && segIdx >= segs.length && !segPlaying) {
+      progress = 1
+      finish()
+    }
   }
 
   scene?.update(dt, now / 1000, progress, params.stopAt)
@@ -238,7 +254,7 @@ function frame(now) {
   fogLayer?.update(dt, now / 1000, sFog, ended, auto && !ended)
   // velo sotto la nebbia: garantisce una copertura piena quando la nebbia e' chiusa
   // a fine stadio il velo sale fino a coprire del tutto (cosi' il cambio stanza non si vede)
-  veilK += ((ended ? 1 : params.veil) - veilK) * (1 - Math.exp(-(skipping ? 8 : 2) * dt))
+  veilK += ((ended ? 1 : params.veil) - veilK) * (1 - Math.exp(-(skipping ? 8 : ended ? 4 : 2) * dt))
   const clear = fogLayer?.clear ?? 0
   if (veil.value) veil.value.style.opacity = String(veilK * (1 - clear))
 
@@ -290,6 +306,7 @@ async function setupPane() {
   })
   pane.addButton({ title: 'Salta alla fine' }).on('click', () => { blown.value = true; blowP = 1; progress = Math.max(progress, params.revealAt); auto = true; autoT = 0; autoDur = 1 })
   props.voice.addToPane(pane)
+  props.music?.addToPane(pane)
   pane.addButton({ title: 'Ricomincia stadio' }).on('click', restart)
   const f2 = pane.addFolder({ title: 'Stadio 2' })
   f2.addButton({ title: 'Vai al secondo stadio' }).on('click', skipToStage2)

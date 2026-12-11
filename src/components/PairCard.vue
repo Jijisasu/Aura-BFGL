@@ -20,7 +20,8 @@ const qr = ref('')
 const joinUrl = `${location.origin}/c/${props.code}`
 
 onMounted(() => {
-  QRCode.toDataURL(joinUrl, { margin: 1, width: 360, color: { dark: '#2f3943', light: '#ffffff' } }).then(
+  // entry: sfondo trasparente (i moduli scuri si leggono sulla nebbia chiara); scheda compatta: sfondo bianco (scene scure)
+  QRCode.toDataURL(joinUrl, { margin: 1, width: 360, color: { dark: '#2f3943', light: props.entry ? '#0000' : '#ffffff' } }).then(
     (url) => (qr.value = url)
   )
 })
@@ -28,7 +29,7 @@ onMounted(() => {
 
 <template>
   <div v-if="entry" class="entry">
-    <Logo width="min(30vw, 42vh, 380px)" />
+    <Logo class="logo" :class="{ gone: connected && quiet }" width="min(30vw, 42vh, 380px)" />
     <template v-if="connected && quiet"></template>
     <template v-else-if="connected">
       <p class="label">Connesso</p>
@@ -45,7 +46,7 @@ onMounted(() => {
   </div>
 
   <div v-else class="card">
-    <img v-if="qr" :src="qr" alt="QR code" width="180" height="180" />
+    <img v-if="qr" :src="qr" alt="QR code" width="90" height="90" />
     <div class="code">{{ code }}</div>
     <p>Scansiona per entrare</p>
     <small v-if="everPaired" role="status">Telefono disconnesso</small>
@@ -76,17 +77,21 @@ onMounted(() => {
   line-height: 1;
   letter-spacing: 0.06em;
 }
+/* QR: meta' della dimensione di prima, senza quadrato bianco dietro (moduli scuri direttamente sulla nebbia) */
 .entry img,
 .entry .qrph {
   display: block;
-  width: clamp(140px, 17vw, 220px);
-  height: clamp(140px, 17vw, 220px);
+  width: clamp(70px, 8.5vw, 110px);
+  height: clamp(70px, 8.5vw, 110px);
   margin-top: clamp(8px, 2vh, 24px);
-  padding: 8px;
   box-sizing: border-box;
-  background: #fff;
-  border-radius: 12px;
-  box-shadow: 0 6px 30px rgba(40, 50, 60, 0.15);
+}
+/* intro: appena il telefono preme INIZIA il logo sfuma in 1,5 s e restano solo i testi fluttuanti */
+.logo {
+  transition: opacity 1.5s ease;
+}
+.logo.gone {
+  opacity: 0;
 }
 .label {
   margin: 0;
